@@ -116,7 +116,7 @@ jobs:
           ROUTING_DB_PASSWORD: ${{ secrets.ROUTING_DB_PASSWORD }}
         run: |
           urlencode() { VALUE="$1" python3 -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["VALUE"], safe=""))'; }
-          host="$PREFIX-sql.database.windows.net"
+          host="$PREFIX-sqldb.database.windows.net"
           for service in kpi routing; do
             if [ "$service" = kpi ]; then password=$KPI_DB_PASSWORD; else password=$ROUTING_DB_PASSWORD; fi
             [ -n "$password" ] || { echo "::error::secret ${service^^}_DB_PASSWORD is empty"; exit 1; }

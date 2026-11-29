@@ -2,9 +2,9 @@
 
 An internal tool for a yacht brokerage. It tracks each team member's quarterly KPI targets against what they actually achieved. It also scores incoming leads, assigns each one to a broker automatically, and ranks brokers by how their leads turn out.
 
-**Live URL:** https://TODO-after-first-deploy.azurestaticapps.net (the Static Web App `jelaawar-ieu2023-ui`; TODO: fill in after the first deploy)
+**Live URL:** https://jelaawarieu2023ui.z1.web.core.windows.net (the static website of the storage account `jelaawarieu2023ui`)
 
-Assignment 1 built it as one Flask + SQLite app. Assignment 2 splits it into two services with their own databases, runs it with Docker Compose, and deploys it to Azure (Container Apps, Azure SQL serverless, Static Web Apps) with Terraform and GitHub Actions. The design decisions are in [ADR.md](ADR.md), and AI use is logged in [AI_USAGE.md](AI_USAGE.md).
+Assignment 1 built it as one Flask + SQLite app. Assignment 2 splits it into two services with their own databases, runs it with Docker Compose, and deploys it to my Azure for Students subscription (Container Apps, Azure SQL serverless, and a Storage static website for the UI) with GitHub Actions. The design decisions are in [ADR.md](ADR.md), and AI use is logged in [AI_USAGE.md](AI_USAGE.md).
 
 ## Architecture
 
@@ -13,11 +13,11 @@ Assignment 1 built it as one Flask + SQLite app. Assignment 2 splits it into two
 | KPI service | `services/kpi` | roles, members, KPI definitions, quarterly targets, the dashboard |
 | Routing service | `services/routing` | leads, outcomes, broker scoring, assignment, the leaderboard |
 | Front end | `ui` | static HTML/CSS/JS, no build step |
-| Infrastructure | `infra/terraform` | the Azure resources (see "Initial Azure setup") |
+| Azure setup | `infra/setup.sh` | the one-time Azure CLI setup (see "Initial Azure setup") |
 
 ```mermaid
 flowchart LR
-  B[Browser] -->|HTTPS| UI[Static Web App<br/>jelaawar-ieu2023-ui]
+  B[Browser] -->|HTTPS| UI[Storage static website<br/>jelaawarieu2023ui]
   B -->|HTTPS + CORS| K[Container App<br/>jelaawar-ieu2023-kpi]
   B -->|HTTPS + CORS| R[Container App<br/>jelaawar-ieu2023-routing]
   K -->|GET /activity, 2 s timeout| R
@@ -26,7 +26,7 @@ flowchart LR
   R --> RD[(jelaawar-ieu2023-routing-db<br/>Azure SQL serverless)]
 ```
 
-Each service is a Flask JSON API (Python 3.12, gunicorn, raw SQL with pymssql) in its own container, with its own SQL Server database and its own database user, which cannot open the other database. The browser loads the static UI, then calls both services directly. Their URLs are in `ui/config.js`, which the pipeline generates for Azure. Each service accepts browser calls only from the UI's origin (`CORS_ORIGINS`).
+Each service is a Flask JSON API (Python 3.12, gunicorn, raw SQL with pymssql) in its own container, with its own SQL Server database and its own database user, which cannot open the other database. The browser loads the static UI, then calls both services directly. Their URLs are in `ui/config.js`, which the pipeline generates for Azure. Each service accepts browser calls only from the UI's origin (`CORS_ORIGINS`), and handles CORS in its own code, preflights included.
 
 The services call each other over HTTP with a timeout, and each keeps working when the other is down:
 
@@ -47,7 +47,7 @@ docker compose up --build
 Then open http://localhost:8080. The first start does four things:
 
 1. pulls SQL Server;
-2. creates the `kpi` and `routing` databases and their logins (`db/init.sql`, run by the one-off `db-init` service);
+2. creates the `kpi` and `routing` databases and their logins (`db/init.sql`, run by the one-off `db-init` service). Each login gets `db_ddladmin`, `db_datareader` and `db_datawriter` in its own database only, the same roles as on Azure;
 3. runs each service's migrations;
 4. loads demo data: 4 roles, 6 members, targets for the current quarter, and 30 leads.
 
@@ -59,7 +59,7 @@ Then open http://localhost:8080. The first start does four things:
 
 The passwords in `docker-compose.yml` are local-only defaults. Override them with a `.env` file (git-ignored).
 
-- **Try the failure modes:** `docker compose stop kpi` or `docker compose stop routing`, use the app, then `docker compose start kpi` (or `routing`).
+- **Try the failure modes:** `docker compose stop kpi` or `docker compose stop routing`, use the app, then `docker compose start kpi` (or `routing`). The UI first shows "The KPI service is starting up, retrying…" and keeps trying for about 90 seconds, as it would on Azure during a cold start; after that it shows an error, and the other service's pages keep working with their notices.
 - **Start again with an empty database:** `docker compose down -v`.
 
 ### Service configuration
@@ -68,18 +68,18 @@ Both services read these environment variables (with defaults, also in `system.y
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `DATABASE_URL` | none (secret) | The service's own database, `mssql://user:password@host:1433/database`. Required. |
+| `DATABASE_URL` | none (secret) | The service's own database, `mssql://user:password@host:1433/database`. Required. Connections are always encrypted. |
 | `PORT` | `8000` | Port gunicorn listens on. |
 | `SEED_DEMO` | empty | `1` loads demo data on start, only if the database is still empty. |
 | `CORS_ORIGINS` | empty | Origins allowed to call the API from a browser: the UI's origin. |
 | `GIT_SHA` | `dev` | Reported by `/health` as the running version. |
-| `DB_CONNECT_RETRIES` | `8` | Connection attempts with backoff, so a paused Azure SQL database has time to resume. |
+| `DB_CONNECT_RETRIES` | `8` | Connection attempts with backoff while a paused Azure SQL database resumes (errors 40613, 20002, 20003). Any other error, such as a wrong password, fails at once. `10` on Azure. |
 | `ROUTING_URL`, `ROUTING_TIMEOUT_S` | `http://routing:8000`, `2` | KPI service only: where routing is, and how long to wait for it. |
 | `KPI_URL`, `KPI_TIMEOUT_S` | `http://kpi:8000`, `2` | Routing service only: where KPI is, and how long to wait for it. |
 
 ### Database migrations
 
-Each service runs its own numbered SQL files from `migrations/` on start (`migrate.py`). Applied files are recorded in a `schema_migrations` table, so a second start applies nothing. Each file runs in one transaction, so a failed migration leaves nothing half-applied. Every schema change after `001` is a new numbered file, and an applied file is never edited. `later/` holds migration 002 and its code changes, to be applied once Azure holds data (`later/README.txt`).
+Each service runs its own numbered SQL files from `migrations/` on start (`migrate.py`). Applied files are recorded in a `schema_migrations` table, so a second start applies nothing. Each file runs in one transaction, so a failed migration leaves nothing half-applied. Every schema change after `001` is a new numbered file, and an applied file is never edited. `later/` holds migration 002 and its code changes, to be applied once Azure holds data (see "Migration 002 on Azure").
 
 ## Run one service alone
 
@@ -103,7 +103,8 @@ Each service has its own tests in `services/<name>/tests/`:
 | --- | --- |
 | `test_service.py` | the business logic, against a real SQL Server database (ported from Assignment 1) |
 | `test_migrate.py` | the migration runner: runs once, a second run applies nothing, a failed migration is rolled back, a later migration keeps existing rows |
-| `test_api.py` | every HTTP route through Flask's test client, including `/health`, the request log line, CORS, and both failure paths of the seam with the other service stubbed by `responses` |
+| `test_api.py` | every HTTP route through Flask's test client, including `/health`, the request log line, CORS and its preflight, and both failure paths of the seam with the other service stubbed by `responses` |
+| `test_db.py` | the connection: encrypted, retried with backoff on the errors a resuming database gives, and not retried on any other error |
 | `test_routing_client.py` / `test_kpi_client.py` | the outbound call: success, timeout, connection error, error status |
 
 The database tests need a SQL Server login that may create databases. They create a fresh database with a random name, run the real migrations into it, and drop it at the end. Without `DATABASE_URL` they are skipped and only the pure unit tests run.
@@ -118,7 +119,7 @@ DATABASE_URL='mssql://sa:Test_Sa_Passw0rd@localhost:11433/master' pytest --cov -
 ruff check . && ruff format --check .
 ```
 
-`--cov` measures `service.py` and `migrate.py`, the core logic (`[tool.coverage.run]` in `pyproject.toml`). CI fails under 70%. Current result: **kpi 100% (91 tests), routing 100% (93 tests)**.
+`--cov` measures `service.py` and `migrate.py`, the core logic (`[tool.coverage.run]` in `pyproject.toml`). CI fails under 70%. Current result: **kpi 100% (104 tests), routing 100% (106 tests)**.
 
 ### Cross-service integration test
 
@@ -136,100 +137,111 @@ docker compose stop kpi && SEAM_KPI_STOPPED=1 pytest tests/integration && docker
 
 ## Initial Azure setup (one time)
 
-Everything in Azure is created by Terraform (`infra/terraform/`) from the CD pipeline, in the class's shared resource group. Before the first deploy:
-
-1. **Get from the professor:**
-   - the class resource group name (`rg-sdd-3a` or `rg-sdd-3b`);
-   - the class service principal (Contributor on that resource group);
-   - a storage account and container for Terraform's state. TODO: ask the professor; I create no extra resources.
-2. **Check the resource providers are registered** (the service principal cannot register them). Run `az login`, then:
-   ```
-   for p in Microsoft.App Microsoft.Sql Microsoft.Web; do echo "$p $(az provider show -n $p --query registrationState -o tsv)"; done
-   ```
-3. **Set the GitHub secrets and variables** listed below, from the repository folder. `gh secret set NAME` prompts for the value, so it is never in a file or in your shell history. For the three database passwords, use generated values: `gh secret set KPI_DB_PASSWORD --body "$(openssl rand -base64 24 | tr -d '/+=')Aa1-"`.
-4. **Merge a pull request into `main`.** CD runs. On this first run, the `ui` job stops: the Static Web App's deployment token only exists once Terraform has created the app. Get the token:
-   ```
-   az staticwebapp secrets list -g <resource group> -n jelaawar-ieu2023-ui --query properties.apiKey -o tsv
-   ```
-   then run `gh secret set AZURE_STATIC_WEB_APPS_API_TOKEN` and "Re-run failed jobs".
-5. **Make the images pullable.** GHCR packages start private, and a Container App pulls its image every time it starts from zero. After the first run has pushed them, go to github.com → Packages → `kpi` and `routing` → Package settings → Change visibility → Public. The images hold no secrets. Then re-run the failed jobs.
-6. **Record the URL.** Copy the `ui_url` from the run's log into `system.yaml` (`public_url`) and into this README.
-
-The service principal needs only **Contributor on the class resource group**. That lets it create the resources below, read the state storage keys, read the Static Web App's settings, and add or remove a temporary SQL firewall rule for the pipeline runner. It never creates a resource group and needs no role assignments.
-
-Terraform creates exactly these resources (assignment §7):
-
-| Resource | Name | Billing |
-| --- | --- | --- |
-| Azure SQL logical server | `jelaawar-ieu2023-sql` | free in itself |
-| Azure SQL database, serverless (GP_S_Gen5_1: 0.5-1 vCore, auto-pause after 15 min, 2 GB, local backups) | `jelaawar-ieu2023-kpi-db` | pay-per-use |
-| Azure SQL database, same settings | `jelaawar-ieu2023-routing-db` | pay-per-use |
-| SQL firewall rule "allow Azure services" | `AllowAzureServices` | free (a setting) |
-| Container Apps environment, Consumption, no Log Analytics | `jelaawar-ieu2023-env` | no cost of its own |
-| Container App (0-1 replicas, HTTPS ingress) | `jelaawar-ieu2023-kpi` | pay-per-use |
-| Container App (0-1 replicas, HTTPS ingress) | `jelaawar-ieu2023-routing` | pay-per-use |
-| Static Web App, Free tier | `jelaawar-ieu2023-ui` | free |
-
-To run Terraform by hand (rarely needed):
+Everything in Azure is created once, by hand, with the Azure CLI commands in [`infra/setup.sh`](infra/setup.sh), following the course's deployment guide. After that, only the CD pipeline changes anything. The script runs in Bash with `az`, `gh` and `sqlcmd` (Azure Cloud Shell has all three; I ran it from my own terminal), one numbered section at a time:
 
 ```
-cd infra/terraform
-export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
-export TF_VAR_resource_group_name=... TF_VAR_image_tag=<a SHA in GHCR>
-export TF_VAR_sql_admin_password=... TF_VAR_kpi_db_password=... TF_VAR_routing_db_password=...
-terraform init -backend-config="resource_group_name=..." -backend-config="storage_account_name=..." \
-  -backend-config="container_name=..." -backend-config="key=jelaawar-ieu2023.tfstate"
-terraform plan
+bash infra/setup.sh 1     # then 2, 3, 4, 5, 6, 7 and 9, reading each output before the next
 ```
+
+Every section is safe to run again, and ends by printing what it created. Passwords are typed in hidden (`read -s`) and never written to a file. To type each one only once, set them in the shell session first: `read -rs KPI_DB_PASSWORD; export KPI_DB_PASSWORD` (and the same for `ROUTING_DB_PASSWORD` and `SQL_ADMIN_PASSWORD`).
+
+| Section | What it does |
+| --- | --- |
+| **1. Subscription and region** | Selects the Azure for Students subscription (by id), and lists the five regions its policy "Allowed resource deployment regions" allows: on mine belgiumcentral, switzerlandnorth, italynorth, polandcentral and denmarkeast. `LOCATION` is `switzerlandnorth` (denmarkeast has no Container Apps). `SQL_LOCATION` is `denmarkeast`, because switzerlandnorth, italynorth and polandcentral refused to create a new SQL server for this subscription. |
+| **2. Providers and resource group** | Registers `Microsoft.App`, `Microsoft.OperationalInsights`, `Microsoft.Sql`, `Microsoft.Storage` and `Microsoft.ManagedIdentity`, waits until all are `Registered`, and creates `rg-jelaawar-ieu2023`. |
+| **3. The UI** | Creates the storage account `jelaawarieu2023ui` (StorageV2, Standard_LRS) and turns on its static website with `index.html`. Prints the web endpoint: the system's public URL and the only origin the services accept. |
+| **4. SQL** | Creates the server `jelaawar-ieu2023-sqldb` (in denmarkeast) and two databases, `jelaawar-ieu2023-kpi-db` and `jelaawar-ieu2023-routing-db`: General Purpose, serverless, Gen5 (`GP_S_Gen5_1`), 0.5-1 vCore, locally redundant backups, auto-pause after 60 minutes and 2 GB maximum (`--auto-pause-delay 60 --max-size 2GB`). They are not on the free offer: belgiumcentral and denmarkeast answered "Provisioning of free limit database is not supported", so the databases are paid from the Azure for Students credit. 60 minutes is the shortest auto-pause Azure accepts for this SKU here (15, 20, 30 and 45 were refused). The server is `-sqldb`, not `-sql`, because failed attempts in the refusing regions left the name `jelaawar-ieu2023-sql` unavailable. Allows Azure services through the firewall. Then it opens the firewall to the machine running the script, creates one contained user per database with `sqlcmd` (`kpi_svc` and `routing_svc`, each with `db_ddladmin`, `db_datareader` and `db_datawriter`), and deletes that firewall rule again. |
+| **5. Container Apps** | Creates the environment `jelaawar-ieu2023-env` (Azure adds its Log Analytics workspace, which keeps the container logs), then `jelaawar-ieu2023-kpi` and `jelaawar-ieu2023-routing`, on the placeholder image `mcr.microsoft.com/k8se/quickstart:latest`: external ingress on port 8000, 0 to 1 replicas, 0.25 vCPU and 0.5 GiB. `DATABASE_URL` is a Container App secret (`--secrets`, then `secretref:`). The other service's HTTPS URL, the 2-second timeout, `CORS_ORIGINS` (the web endpoint), `SEED_DEMO=1` and `DB_CONNECT_RETRIES=10` are plain variables. Ingress CORS stays off: it rejects the browser's preflight for JSON requests. |
+| **6. Pipeline identity** | Creates the managed identity `jelaawar-ieu2023-github` with Contributor on the resource group only, and two federated credentials for `main` (issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`): `repo:Jadelaawar42027/devops-teamManagement:ref:refs/heads/main`, and the same subject with numeric owner and repository ids, which GitHub may send instead. |
+| **7. GitHub** | Sets the secrets and variables below with `gh secret set` and `gh variable set`. |
+| **9. Professors** | Gives `amartini@faculty.ie.edu` and `bserra@faculty.ie.edu` the Reader role on the resource group. |
+
+Nothing else goes in the resource group: the storage account, the identity, the environment with its Log Analytics workspace, the two Container Apps, the SQL server and its two databases.
 
 ## Deployment
 
-`.github/workflows/ci.yml` runs on every push and pull request, and never touches Azure:
+Changes reach `main` only through pull requests, and every merge to `main` is deployed with no manual step.
 
-- per service: ruff, pytest against a SQL Server service container with coverage (fails under 70%), and `docker build`
-- the integration test above, on the compose stack, with each service stopped in turn, plus a check that a restart applies no migrations
-- `terraform fmt -check` and `terraform validate`
-- `openapi-spec-validator` on both OpenAPI documents, `check-jsonschema` on `system.yaml` (see the note below), and actionlint on the workflows
+- **CI** (`.github/workflows/ci.yml`) runs on every push to a branch, on every pull request, and as the first job of CD. It never touches Azure:
+  - per service: ruff, pytest against a SQL Server 2022 service container with coverage (fails under 70% of the core logic), and `docker build` with provenance off;
+  - the integration test above, on the compose stack, with each service stopped in turn, plus a check that a restart applies no migrations;
+  - `openapi-spec-validator` on both OpenAPI documents, `check-jsonschema` of `system.yaml` against the official `system.schema.json`, actionlint on the workflows and shellcheck on `infra/setup.sh`.
+- **CD** (`.github/workflows/cd.yml`) runs on every push to `main`. Its `ci` job calls `ci.yml` (`workflow_call`), and its `deploy` job runs only if that passed:
+  1. builds both images and pushes them to GHCR as `ghcr.io/jadelaawar42027/kpi:<sha>` and `.../routing:<sha>` (`provenance: false`);
+  2. signs in to Azure with `azure/login` through **OIDC**: GitHub gives the job a short-lived token for `repo:Jadelaawar42027/devops-teamManagement:ref:refs/heads/main`, which the managed identity's federated credential accepts. The repository holds only the client, tenant and subscription ids, never a password, and only `main` can deploy;
+  3. sets each app's `database-url` secret from the database password secrets (no connection to the database is made);
+  4. points both Container Apps at the new images with `GIT_SHA=<sha>`, as a new revision;
+  5. writes `ui/config.js` with the two apps' HTTPS URLs and uploads `ui/` to the storage account's `$web` container, with the account key fetched at run time and masked in the log;
+  6. polls both `/health` endpoints for up to 5 minutes with backoff, and fails unless both answer 200 with `version` equal to the SHA. It then prints the public URL.
 
-**Note on `system.yaml` and `system.schema.json`.** The assignment PDF and the provided schema conflict on where the UI is hosted. The PDF requires a Static Web App, and its own example uses `ui.static_web_app`. The schema requires `ui.storage_account` and rejects anything else. The PDF is followed, so `system.yaml` names the Static Web App `jelaawar-ieu2023-ui`. CI validates `system.yaml` against a copy of the provided schema with exactly one allowance: `ui` may have `static_web_app` instead of `storage_account`. Every other rule is unchanged. The copy is made by `scripts/patch_schema_for_swa.py`, and CI prints its diff. `system.schema.json` itself is untouched, and the patch is removed if a corrected schema is provided. To run the same check locally:
+**The first deploy fails, on purpose.** New GHCR packages are private, so Azure cannot pull them ("Authentication failed when pulling container image"). After the first run has pushed them: github.com → my profile → Packages → `kpi` → Package settings → Change visibility → Public, the same for `routing`, then "Re-run failed jobs". The images hold no secrets. If the error stays with public packages, the image was built without `provenance: false`.
 
-```
-python scripts/patch_schema_for_swa.py --output /tmp/system.schema.ci.json
-check-jsonschema --schemafile /tmp/system.schema.ci.json system.yaml
-```
+**Cold starts.** Both apps scale to zero, and the databases pause after 60 idle minutes (the shortest Azure allows for them). The first request after a quiet period starts a container, which may find its database paused: resuming takes about a minute, and meanwhile Azure answers `503 "App port is not ready"`. The services connect with retries and backoff, the UI shows "… is starting up, retrying…" and retries for about 90 seconds before it shows an error, and the CD health check waits up to 5 minutes. Migrations run at startup, and with at most one replica they never run twice at once.
 
-`.github/workflows/cd.yml` runs only after CI succeeded for a push to `main`, so changes reach Azure by merging a pull request:
+### GitHub secrets and variables
 
-1. builds both images and pushes them to GHCR, tagged with the commit SHA
-2. `terraform apply` for the SQL server and databases
-3. creates or updates each service's own database user (`infra/scripts/create_db_users.py`), through a temporary firewall rule for the runner
-4. `terraform plan` and `apply` for everything else, which updates both Container Apps to the new image tag
-5. generates `ui/config.js` with the two Container Apps' URLs, and deploys `ui/` to the Static Web App with its deployment token
-6. polls both services' `/health` for up to 3 minutes, and fails unless they return 200 with the new SHA
+Set by `infra/setup.sh` section 7. No password is ever written in a file in the repository.
 
-Live logs: `az containerapp logs show -g <resource group> -n jelaawar-ieu2023-routing --type console --follow`.
+| Secret | Value | Used for |
+| --- | --- | --- |
+| `AZURE_CLIENT_ID` | client id of the managed identity `jelaawar-ieu2023-github` | `azure/login` (OIDC) |
+| `AZURE_TENANT_ID` | tenant id of the subscription (`az account show`) | `azure/login` |
+| `AZURE_SUBSCRIPTION_ID` | id of the Azure for Students subscription | `azure/login` |
+| `KPI_DB_PASSWORD` | password of `kpi_svc`, chosen in section 4 | the kpi app's `DATABASE_URL` secret |
+| `ROUTING_DB_PASSWORD` | password of `routing_svc`, chosen in section 4 | the routing app's `DATABASE_URL` secret |
 
-### GitHub secrets and variables (names only)
-
-| Secret | Used for |
+| Variable | Value |
 | --- | --- |
-| `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | the class service principal: Terraform and `az` |
-| `TF_STATE_RESOURCE_GROUP`, `TF_STATE_STORAGE_ACCOUNT`, `TF_STATE_CONTAINER` | where the Terraform state lives |
-| `SQL_ADMIN_PASSWORD` | SQL server admin; used only by Terraform and to create the service users |
-| `KPI_DB_PASSWORD`, `ROUTING_DB_PASSWORD` | each service's own database user; passed to the Container Apps as secrets |
-| `AZURE_STATIC_WEB_APPS_API_TOKEN` | the Static Web App's deployment token |
-| `GHCR_PULL_USER`, `GHCR_PULL_TOKEN` | optional: only if the GHCR packages stay private |
+| `PREFIX` | `jelaawar-ieu2023` |
+| `RESOURCE_GROUP` | `rg-jelaawar-ieu2023` |
+| `UI_STORAGE` | `jelaawarieu2023ui` |
 
-| Variable | Used for |
-| --- | --- |
-| `AZURE_RESOURCE_GROUP` | the class resource group |
-| `SEED_DEMO` | optional, default `1`: demo data while the databases are empty |
+`GITHUB_TOKEN` is provided by GitHub and pushes the images. The SQL admin password is not in GitHub at all: only section 4 uses it.
 
-`GITHUB_TOKEN` is provided by GitHub and pushes the images.
+### Reading the logs
 
-### Leaked secrets
+Each service logs one line per request (method, path, status, duration) and one line per migration to stdout.
 
-None so far. If a secret is ever pushed: rotate it within 24 hours (or report it to the professor, for the class service principal), update the GitHub secret, remove it from the code, and record here what leaked, when, and what was done.
+- Live: `az containerapp logs show --name jelaawar-ieu2023-routing --resource-group rg-jelaawar-ieu2023 --type console --follow` (and `--type system` for start-up, image pulls and probes).
+- Stored: the environment's Log Analytics workspace (portal → `jelaawar-ieu2023-env` → Logs):
+
+  ```
+  ContainerAppConsoleLogs_CL
+  | where ContainerAppName_s == "jelaawar-ieu2023-routing"
+  | project TimeGenerated, RevisionName_s, Log_s
+  | order by TimeGenerated desc
+  ```
+
+## Migration 002 on Azure
+
+Migration `002_add_contact_name.sql` adds `leads.contact_name`, fills existing rows with `Lead #<id>` and then makes the column required. It waits in `later/` until the first deploy has put the demo leads into the Azure routing database, so the report can show the same rows before and after.
+
+1. Check the live database holds leads: `curl -s https://<routing fqdn>/leads` returns 30 leads.
+2. "Before" evidence: a screenshot of the Leads page, and the rows themselves. Run the queries below in the portal's Query editor for `jelaawar-ieu2023-routing-db` (it offers to add your IP to the firewall; remove the rule afterwards):
+
+   ```sql
+   SELECT version, applied_at FROM schema_migrations ORDER BY version;
+   SELECT COUNT(*) AS leads FROM leads;
+   SELECT TOP 10 id, source, score, assigned_member_id, created_at FROM leads ORDER BY id;
+   SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'leads' ORDER BY ORDINAL_POSITION;
+   ```
+
+3. On a new branch: move `later/002_add_contact_name.sql` into `services/routing/migrations/`, apply `later/002-contact-name.patch`, delete what is left of `later/`, open a pull request and merge it. CD deploys it.
+4. "After" evidence: the CD run link; the startup log line `applied migration 002_add_contact_name.sql`, once, from Log Analytics:
+
+   ```
+   ContainerAppConsoleLogs_CL
+   | where ContainerAppName_s == "jelaawar-ieu2023-routing"
+   | where Log_s has "migration"
+   | project TimeGenerated, RevisionName_s, Log_s
+   | order by TimeGenerated asc
+   ```
+
+   and the same queries again, plus `SELECT TOP 10 id, contact_name, source, score FROM leads ORDER BY id;`: same count, same ids, sources and scores, now with a contact name.
+
+## Leaked secrets
+
+None so far. If a secret is ever pushed: rotate it within 24 hours (a database password: `ALTER USER` in the database, then the GitHub secret, then a deploy), remove it from the code, and record here what leaked, when, and what was done. The pipeline has no long-lived Azure secret to leak: it signs in through OIDC.
 
 ## Branching workflow
 
