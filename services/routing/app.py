@@ -58,16 +58,19 @@ def create_app(migrate=True):
         # the second flow across the seam: routing asks KPI who the active brokers are
         data = body()
         source = str(data.get("source", "")).strip()
+        contact_name = str(data.get("contact_name", "")).strip()
         try:
             score = int(data.get("score"))
         except (TypeError, ValueError):
             return bad_request("score must be a whole number from 0 to 100")
         if not source:
             return bad_request("source is required")
+        if not contact_name:
+            return bad_request("contact_name is required")
         conn = db.get_connection()
         try:
             try:
-                lead_id = service.create_lead(conn, source, score)
+                lead_id = service.create_lead(conn, source, score, contact_name)
             except ValueError as exc:
                 return bad_request(str(exc))
             band = service.band_for_score(score)

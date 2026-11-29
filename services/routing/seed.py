@@ -7,6 +7,20 @@ import kpi_client
 log = logging.getLogger(__name__)
 
 SOURCES = ["website", "referral", "boat show", "phone"]
+CONTACT_NAMES = [
+    "Alex Moreau",
+    "Brigitte Lund",
+    "Carlos Vega",
+    "Dimitri Pappas",
+    "Elena Rossi",
+    "Farid Haddad",
+    "Grace Okafor",
+    "Hugo Brandt",
+    "Isla McKenzie",
+    "Jonas Eriksson",
+    "Keiko Tanaka",
+    "Luca Ferri",
+]
 LEAD_COUNT = 30
 AGES_IN_DAYS = [0, 1, 2, 3, 4, 6, 9, 14, 25, 40]
 # how many stages each lead gets through: 0 = no outcome yet, 3 = closed
@@ -48,11 +62,18 @@ def seed_demo(conn):
         created = now - timedelta(days=AGES_IN_DAYS[i % len(AGES_IN_DAYS)], hours=i % 8)
         cur.execute(
             """
-            INSERT INTO leads (source, score, assigned_member_id, assigned_at, created_at)
+            INSERT INTO leads (contact_name, source, score, assigned_member_id, assigned_at, created_at)
             OUTPUT INSERTED.id
-            VALUES (%s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s)
             """,
-            (SOURCES[i % len(SOURCES)], (i * 37 + 11) % 101, broker_ids[i % len(broker_ids)], created, created),
+            (
+                CONTACT_NAMES[i % len(CONTACT_NAMES)],
+                SOURCES[i % len(SOURCES)],
+                (i * 37 + 11) % 101,
+                broker_ids[i % len(broker_ids)],
+                created,
+                created,
+            ),
         )
         lead_id = cur.fetchone()["id"]
         for stage, delay in STAGE_DELAYS[: STAGES_REACHED[i % len(STAGES_REACHED)]]:

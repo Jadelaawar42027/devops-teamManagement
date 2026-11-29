@@ -83,8 +83,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [source, score]
+              required: [contact_name, source, score]
               properties:
+                contact_name: { type: string, maxLength: 200, description: "Name of the person enquiring. Trimmed; must not be empty" }
                 source: { type: string, description: Trimmed; must not be empty }
                 score:
                   description: Whole number from 0 to 100 (a string holding one is accepted)
@@ -277,9 +278,13 @@ components:
 
     Lead:
       type: object
-      required: [id, source, score, assigned_member_id, assigned_at, created_at]
+      required: [id, contact_name, source, score, assigned_member_id, assigned_at, created_at]
       properties:
         id: { type: integer }
+        contact_name:
+          type: string
+          maxLength: 200
+          description: Name of the person enquiring. Leads created before migration 002 hold "Lead #<id>".
         source: { type: string }
         score: { type: integer, minimum: 0, maximum: 100 }
         assigned_member_id:

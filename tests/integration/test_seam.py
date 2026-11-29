@@ -57,7 +57,7 @@ def ok(response, status=200):
 
 
 def new_lead(score):
-    body = {"source": "integration test", "score": score}
+    body = {"contact_name": "Integration Test", "source": "integration test", "score": score}
     return ok(routing("POST", "/leads", json=body), 201)
 
 
