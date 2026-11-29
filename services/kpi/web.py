@@ -25,7 +25,8 @@ class JSONProvider(DefaultJSONProvider):
 
 
 def allowed_origins():
-    return {o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()}
+    # an origin never ends in a slash, but the storage endpoint is often copied with one
+    return {o.strip().rstrip("/") for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()}
 
 
 def install(app):
@@ -36,6 +37,9 @@ def install(app):
     @app.before_request
     def start_timer():
         g.start = time.perf_counter()
+        # the browser's CORS preflight (sent before a JSON POST or PUT): answered here, with
+        # the CORS headers added in finish(). CORS is done in the app, not in the Container
+        # Apps ingress, whose CORS setting rejects these preflights.
         if request.method == "OPTIONS":
             return "", 204
 
@@ -47,6 +51,7 @@ def install(app):
             response.headers["Vary"] = "Origin"
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, OPTIONS"
             response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+            response.headers["Access-Control-Max-Age"] = "600"
         duration_ms = (time.perf_counter() - g.get("start", time.perf_counter())) * 1000
         log.info("%s %s %s %.0fms", request.method, request.path, response.status_code, duration_ms)
         return response
