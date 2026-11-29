@@ -253,6 +253,11 @@ button, input, select { font: inherit; color: inherit; }
 .cell-sub { font-size: 13px; color: var(--ink-3); }
 .cell-source a { color: var(--ink); text-decoration: none; text-transform: capitalize; }
 .cell-source a:hover { color: var(--accent-ink); text-decoration: underline; }
+/* names keep their own capitalisation. The cell's min-width keeps ordinary names whole on
+   narrow screens; the link's max-width stops one very long name stretching the whole table. */
+.cell-contact { min-width: 9.5rem; }
+.cell-contact a { display: inline-block; max-width: 18rem; overflow-wrap: anywhere; color: var(--ink); font-weight: 500; text-decoration: none; }
+.cell-contact a:hover { color: var(--accent-ink); text-decoration: underline; }
 .member-id { color: var(--ink-2); }
 .member-name { display: inline-flex; align-items: center; flex-wrap: wrap; }
 .confirm-text { font-size: 13px; color: var(--danger-ink); margin-right: 8px; }
@@ -428,7 +433,7 @@ a, button, select, .segment { -webkit-tap-highlight-color: rgba(10, 122, 116, 0.
 .input, .input-select { color: var(--ink); background-color: var(--surface); }
 .input:disabled { background-color: var(--surface-2); color: var(--ink-3); }
 .section-title, .member-card-name, .empty-title, .banner-title { text-wrap: balance; }
-.page-title, .member-card-name, .cell-source, .fact dd, .result-meta, .kpi-name { overflow-wrap: anywhere; }
+.page-title, .page-intro, .member-card-name, .cell-source, .fact dd, .result-meta, .kpi-name { overflow-wrap: anywhere; }
 .kpi-name { min-width: 0; }
 /* the progress fill grows with transform (GPU), not width */
 .bar-fill { width: 100%; transform-origin: left center; transition: transform .5s cubic-bezier(.2, .7, .2, 1); }

@@ -21,10 +21,10 @@ def add_lead(conn, member_id, score, assigned_at, stages=(), created_at="2026-10
     cur = conn.cursor()
     cur.execute(
         """
-        INSERT INTO leads (source, score, assigned_member_id, assigned_at, created_at)
-        OUTPUT INSERTED.id VALUES (%s, %s, %s, %s, %s)
+        INSERT INTO leads (contact_name, source, score, assigned_member_id, assigned_at, created_at)
+        OUTPUT INSERTED.id VALUES (%s, %s, %s, %s, %s, %s)
         """,
-        ("website", score, member_id, assigned_at, created_at),
+        ("Ada Contact", "website", score, member_id, assigned_at, created_at),
     )
     lead_id = cur.fetchone()["id"]
     conn.commit()
@@ -139,7 +139,7 @@ def test_open_lead_count_excludes_closed_leads(conn):
 
 
 def test_assign_lead_records_when_it_was_assigned(conn):
-    lead_id = service.create_lead(conn, "website", 50)
+    lead_id = service.create_lead(conn, "website", 50, "Ada Contact")
     assert service.last_assigned_at(conn, 1) is None
     service.assign_lead(conn, lead_id, 1)
     assert isinstance(service.last_assigned_at(conn, 1), datetime)
@@ -152,14 +152,26 @@ def test_assign_lead_records_when_it_was_assigned(conn):
 @pytest.mark.parametrize("score", [-1, 101])
 def test_create_lead_rejects_score_outside_0_to_100(conn, score):
     with pytest.raises(ValueError):
-        service.create_lead(conn, "website", score)
+        service.create_lead(conn, "website", score, "Ada Contact")
     assert service.list_leads(conn) == []
 
 
 @pytest.mark.parametrize("score", [0, 100])
 def test_create_lead_accepts_boundary_scores(conn, score):
-    lead_id = service.create_lead(conn, "website", score)
+    lead_id = service.create_lead(conn, "website", score, "Ada Contact")
     assert service.get_lead(conn, lead_id)["score"] == score
+
+
+@pytest.mark.parametrize("contact_name", ["", "   ", "x" * 201])
+def test_create_lead_rejects_missing_or_too_long_contact_name(conn, contact_name):
+    with pytest.raises(ValueError):
+        service.create_lead(conn, "website", 50, contact_name)
+    assert service.list_leads(conn) == []
+
+
+def test_create_lead_trims_contact_name(conn):
+    lead_id = service.create_lead(conn, "website", 50, "  Ada Lovelace ")
+    assert service.get_lead(conn, lead_id)["contact_name"] == "Ada Lovelace"
 
 
 def test_assign_lead_on_missing_lead_raises(conn):
@@ -173,7 +185,7 @@ def test_record_outcome_on_missing_lead_raises(conn):
 
 
 def test_record_outcome_rejects_invalid_stage(conn):
-    lead_id = service.create_lead(conn, "website", 50)
+    lead_id = service.create_lead(conn, "website", 50, "Ada Contact")
     with pytest.raises(ValueError):
         service.record_outcome(conn, lead_id, "sold")
     assert service.list_outcomes(conn, lead_id) == []
@@ -274,8 +286,9 @@ def test_activity_counts_bulk_with_no_members(conn):
 
 
 def test_get_lead(conn):
-    lead_id = service.create_lead(conn, "referral", 72)
+    lead_id = service.create_lead(conn, "referral", 72, "Ada Contact")
     lead = service.get_lead(conn, lead_id)
+    assert lead["contact_name"] == "Ada Contact"
     assert lead["source"] == "referral"
     assert lead["score"] == 72
     assert lead["assigned_member_id"] is None
@@ -286,7 +299,7 @@ def test_get_lead_returns_none_for_unknown_id(conn):
 
 
 def test_list_outcomes_in_recorded_order(conn):
-    lead_id = service.create_lead(conn, "website", 50)
+    lead_id = service.create_lead(conn, "website", 50, "Ada Contact")
     service.record_outcome(conn, lead_id, "showing_booked")
     service.record_outcome(conn, lead_id, "showing_performed")
     outcomes = service.list_outcomes(conn, lead_id)
@@ -312,7 +325,7 @@ def test_assigned_member_ids_lists_everyone_with_a_lead_once(conn):
     add_lead(conn, 3, 50, "2026-10-01 09:00:00")
     add_lead(conn, 1, 50, "2026-10-01 09:00:00")
     add_lead(conn, 3, 50, "2026-10-02 09:00:00")
-    service.create_lead(conn, "website", 50)  # unassigned
+    service.create_lead(conn, "website", 50, "Ada Contact")  # unassigned
     assert service.assigned_member_ids(conn) == [1, 3]
 
 

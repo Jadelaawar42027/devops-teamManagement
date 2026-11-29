@@ -86,11 +86,12 @@ def test_unknown_path_is_json_404(client):
 @responses.activate
 def test_new_lead_is_assigned_to_an_active_broker(client):
     responses.get(BROKERS_URL, json={"broker_ids": [7]})
-    response = client.post("/leads", json={"source": "website", "score": 85})
+    response = client.post("/leads", json={"contact_name": "Ada Lovelace", "source": "website", "score": 85})
     assert response.status_code == 201
     body = response.get_json()
     assert body["band"] == "hot" and body["assignment"] == "assigned" and body["notice"] is None
     assert body["lead"]["assigned_member_id"] == 7
+    assert body["lead"]["contact_name"] == "Ada Lovelace"
     assert body["lead"]["assigned_at"].endswith("Z")
 
 
@@ -98,7 +99,7 @@ def test_new_lead_is_assigned_to_an_active_broker(client):
 @pytest.mark.parametrize("failure", KPI_DOWN)
 def test_new_lead_is_saved_unassigned_when_kpi_is_unavailable(client, failure):
     responses.get(BROKERS_URL, **failure)
-    response = client.post("/leads", json={"source": "website", "score": 50})
+    response = client.post("/leads", json={"contact_name": "Ada Lovelace", "source": "website", "score": 50})
     assert response.status_code == 201
     body = response.get_json()
     assert body["assignment"] == "skipped"
@@ -111,28 +112,41 @@ def test_new_lead_is_saved_unassigned_when_kpi_is_unavailable(client, failure):
 @responses.activate
 def test_new_lead_without_active_brokers_is_saved_unassigned(client):
     responses.get(BROKERS_URL, json={"broker_ids": []})
-    body = client.post("/leads", json={"source": "website", "score": 50}).get_json()
+    body = client.post("/leads", json={"contact_name": "Ada Lovelace", "source": "website", "score": 50}).get_json()
     assert body["assignment"] == "no_brokers"
     assert body["lead"]["assigned_member_id"] is None
 
 
 @pytest.mark.parametrize(
     "lead",
-    [{"source": "website"}, {"source": "website", "score": "high"}, {"source": "", "score": 50}, {"score": 50}],
+    [
+        {"contact_name": "Ada", "source": "website"},
+        {"contact_name": "Ada", "source": "website", "score": "high"},
+        {"contact_name": "Ada", "source": "", "score": 50},
+        {"contact_name": "Ada", "score": 50},
+        {"source": "website", "score": 50},
+        {"contact_name": "  ", "source": "website", "score": 50},
+        {"contact_name": "x" * 201, "source": "website", "score": 50},
+    ],
 )
 def test_new_lead_validation(client, lead):
     assert client.post("/leads", json=lead).status_code == 400
 
 
 def test_new_lead_score_out_of_range_is_400_and_nothing_is_saved(client):
-    assert client.post("/leads", json={"source": "website", "score": 101}).status_code == 400
+    assert (
+        client.post("/leads", json={"contact_name": "Ada Lovelace", "source": "website", "score": 101}).status_code
+        == 400
+    )
     assert client.get("/leads").get_json() == {"leads": []}
 
 
 @responses.activate
 def test_list_and_get_leads_with_outcomes(client):
     responses.get(BROKERS_URL, json={"broker_ids": [1]})
-    lead_id = client.post("/leads", json={"source": "referral", "score": 20}).get_json()["lead"]["id"]
+    lead_id = client.post(
+        "/leads", json={"contact_name": "Ada Lovelace", "source": "referral", "score": 20}
+    ).get_json()["lead"]["id"]
     response = client.post(f"/leads/{lead_id}/outcomes", json={"stage": "showing_booked"})
     assert response.status_code == 201
     assert [o["outcome"] for o in response.get_json()["outcomes"]] == ["showing_booked"]
@@ -140,11 +154,13 @@ def test_list_and_get_leads_with_outcomes(client):
     assert [(lead["id"], lead["band"], lead["stage"]) for lead in listed] == [(lead_id, "cold", "showing_booked")]
     detail = client.get(f"/leads/{lead_id}").get_json()
     assert detail["band"] == "cold" and detail["source"] == "referral"
+    assert detail["contact_name"] == "Ada Lovelace"
+    assert listed and client.get("/leads").get_json()["leads"][0]["contact_name"] == "Ada Lovelace"
     assert [o["outcome"] for o in detail["outcomes"]] == ["showing_booked"]
 
 
 def test_outcome_errors(client, conn):
-    lead_id = service.create_lead(conn, "website", 50)
+    lead_id = service.create_lead(conn, "website", 50, "Ada Contact")
     assert client.post(f"/leads/{lead_id}/outcomes", json={"stage": "sold"}).status_code == 400
     assert client.post(f"/leads/{MISSING_ID}/outcomes", json={"stage": "closed"}).status_code == 404
     assert client.get(f"/leads/{MISSING_ID}").status_code == 404
@@ -164,7 +180,7 @@ def test_leaderboard_ranks_the_active_brokers(client, conn):
 @responses.activate
 @pytest.mark.parametrize("failure", KPI_DOWN)
 def test_leaderboard_falls_back_to_members_with_leads_when_kpi_is_unavailable(client, conn, failure):
-    lead_id = service.create_lead(conn, "website", 50)
+    lead_id = service.create_lead(conn, "website", 50, "Ada Contact")
     service.assign_lead(conn, lead_id, 5)
     responses.get(BROKERS_URL, **failure)
     body = client.get("/leaderboard").get_json()
@@ -176,7 +192,7 @@ def test_leaderboard_falls_back_to_members_with_leads_when_kpi_is_unavailable(cl
 
 
 def test_activity_returns_counts_for_every_requested_member(client, conn):
-    lead_id = service.create_lead(conn, "website", 50)
+    lead_id = service.create_lead(conn, "website", 50, "Ada Contact")
     service.assign_lead(conn, lead_id, 4)
     quarter = app_module.utc_today()
     quarter = f"{quarter.year}-Q{(quarter.month - 1) // 3 + 1}"
@@ -221,6 +237,7 @@ def test_create_app_migrates_and_seeds_once(conn, monkeypatch):
     app_module.create_app()
     leads = service.list_leads(conn)
     assert len(leads) == seed.LEAD_COUNT
+    assert all(lead["contact_name"] for lead in leads)
     assert {lead["assigned_member_id"] for lead in leads} == {1, 2, 3}
 
 

@@ -19,6 +19,10 @@ export async function render(ctx) {
   ctx.root.append(page.el);
 
   const errorSlot = h("div", { "aria-live": "polite" });
+  const contact = h("input", {
+    class: "input", id: "lead-contact", name: "contact_name", autocomplete: "off", spellcheck: "false",
+    maxlength: "200", required: true, placeholder: "e.g. Ana García…",
+  });
   const source = h("input", {
     class: "input", id: "lead-source", name: "source", list: "lead-sources", autocomplete: "off",
     maxlength: "100", required: true, placeholder: "e.g. boat show…",
@@ -52,6 +56,9 @@ export async function render(ctx) {
   const form = h("form", { class: "card form-card form-narrow", novalidate: true },
     errorSlot,
     h("div", { class: "field" },
+      h("label", { for: "lead-contact" }, "Contact name"),
+      contact),
+    h("div", { class: "field" },
       h("label", { for: "lead-source" }, "Source"),
       source,
       h("datalist", { id: "lead-sources" }, SOURCES.map((s) => h("option", { value: s })))),
@@ -77,6 +84,7 @@ export async function render(ctx) {
     clear(errorSlot);
     const problems = [];
     const value = Number(score.value);
+    if (!contact.value.trim()) problems.push([contact, "Enter the name of the person enquiring."]);
     if (!source.value.trim()) problems.push([source, "Enter where the lead came from."]);
     if (score.value === "" || !Number.isInteger(value) || value < 0 || value > 100) problems.push([score, "Use a whole number from 0 to 100."]);
     if (showFieldErrors(form, problems)) return;
@@ -84,7 +92,7 @@ export async function render(ctx) {
     setBusy(submit, true, "Saving…");
     let created;
     try {
-      created = await api.addLead({ source: source.value.trim(), score: value });
+      created = await api.addLead({ contact_name: contact.value.trim(), source: source.value.trim(), score: value });
     } catch (err) {
       const error = toApiError(err);
       errorSlot.append(errorBanner(error, "The lead was not saved", {
@@ -110,7 +118,7 @@ export async function render(ctx) {
     }
     const card = h("section", { class: "card result-card", "aria-labelledby": "result-heading", tabindex: "-1" },
       h("h2", { class: "section-title", id: "result-heading" }, `Lead #${lead.id} saved`),
-      h("p", { class: "result-meta" }, bandTag(band), ` lead from ${lead.source}, score ${lead.score}.`),
+      h("p", { class: "result-meta" }, bandTag(band), ` lead for ${lead.contact_name} from ${lead.source}, score ${lead.score}.`),
       assignment === "assigned"
         ? brokerLine
         : banner("notice", "Saved without a broker",

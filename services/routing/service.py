@@ -23,13 +23,19 @@ def band_for_score(score):
     return "cold"
 
 
-def create_lead(conn, source, score):
+CONTACT_NAME_MAX = 200
+
+
+def create_lead(conn, source, score, contact_name):
     if score < 0 or score > 100:
         raise ValueError("score must be between 0 and 100")
+    contact_name = contact_name.strip()
+    if not contact_name or len(contact_name) > CONTACT_NAME_MAX:
+        raise ValueError(f"contact_name is required, at most {CONTACT_NAME_MAX} characters")
     return insert_returning_id(
         conn,
-        "INSERT INTO leads (source, score) OUTPUT INSERTED.id VALUES (%s, %s)",
-        (source, score),
+        "INSERT INTO leads (contact_name, source, score) OUTPUT INSERTED.id VALUES (%s, %s, %s)",
+        (contact_name, source, score),
     )
 
 
@@ -166,7 +172,7 @@ def activity_counts_bulk(conn, member_ids, quarter):
     return counts
 
 
-LEAD_COLUMNS = "id, source, score, assigned_member_id, assigned_at, created_at"
+LEAD_COLUMNS = "id, contact_name, source, score, assigned_member_id, assigned_at, created_at"
 
 
 def get_lead(conn, lead_id):

@@ -43,7 +43,8 @@ export async function render(ctx) {
     } else lookup = new Map();
   }
 
-  page.el.querySelector(".page-heading").append(h("p", { class: "page-intro" }, "From ", h("span", { class: "capitalise" }, lead.source)));
+  page.el.querySelector(".page-heading").append(h("p", { class: "page-intro" },
+    lead.contact_name, " · from ", h("span", { class: "capitalise" }, lead.source)));
 
   const info = h("section", { class: "card section-card", "aria-labelledby": "info-heading" });
   const history = h("section", { class: "card section-card", "aria-labelledby": "history-heading" });
@@ -57,6 +58,7 @@ export async function render(ctx) {
     clear(info,
       h("h2", { class: "section-title", id: "info-heading" }, "Lead"),
       h("dl", { class: "facts" },
+        fact("Contact", lead.contact_name),
         fact("Band", bandTag(lead.band)),
         fact("Score", String(lead.score)),
         fact("Source", h("span", { class: "capitalise" }, lead.source)),
