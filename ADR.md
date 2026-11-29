@@ -59,109 +59,138 @@ Consequences: The time went into the scoring and assignment logic, 100% coverage
 
 ## 6. Split along the ADR-2 seam, with two server-side HTTP calls that degrade instead of failing
 Date: 2026-11-19
-Status: Draft
-Context: Assignment 2 turns the monolith into two services, each with its own container and database, talking over HTTP. ADR-2 drew the seam between team/KPIs and lead routing and limited what crossed it to two in-process calls: KPI read routing's counts through activity_counts(), and routing read the active brokers through active_broker_ids(). Now each call is an HTTP request that can time out or find the other service stopped, and the brief requires at least one flow to cross the seam server side and every failure to be handled.
-Decision: Keep the seam where ADR-2 put it. The KPI service owns roles, members, kpi_definitions and kpi_targets. The routing service owns leads and lead_outcomes. Exactly two endpoints cross the seam, and both calls are made server side:
-- KPI's GET /dashboard calls routing's GET /activity?quarter=&member_ids=, one call for every member with a target, instead of ADR-2's one call per member.
+Status: Decided
+Context: Assignment 2 asks me to split the monolith into two services, each with its own container and database, that talk over HTTP. In ADR-2 I drew the seam between team/KPIs and lead routing, and only two things crossed it, both as in-process calls: KPI read routing's counts through activity_counts(), and routing read the active brokers through active_broker_ids(). As HTTP requests, both calls can now time out or find the other service stopped. The brief wants at least one flow to cross the seam on the server side, and every failure to be handled.
+Decision: I kept the seam where ADR-2 put it. The KPI service owns roles, members, kpi_definitions and kpi_targets. The routing service owns leads and lead_outcomes. Exactly two endpoints cross the seam, and both are called from the server:
+- KPI's GET /dashboard calls routing's GET /activity?quarter=&member_ids= once, for every member who has a target, instead of once per member as in ADR-2.
 - Routing's POST /leads and GET /leaderboard call KPI's GET /brokers/active.
-Each service finds the other through an environment variable (ROUTING_URL, KPI_URL), and every call has a 2-second timeout (ROUTING_TIMEOUT_S, KPI_TIMEOUT_S). When the other side is unreachable, times out, or answers anything but 200, the caller degrades instead of failing:
-- The dashboard still shows every target, with actual and percent set to null and a notice.
-- A new lead is saved without a broker (assignment "skipped") and a notice says so.
-- The leaderboard ranks every member who has leads, with a notice.
-The UI joins broker names client side from KPI's GET /members, and shows "#id" when KPI is down.
+Each service finds the other through an environment variable (ROUTING_URL, KPI_URL), and every call has a 2-second timeout (ROUTING_TIMEOUT_S, KPI_TIMEOUT_S). If the other service cannot be reached, does not answer in time, or answers anything but 200, the caller degrades instead of failing:
+- the dashboard still shows every target, with actual and percent set to null and a notice;
+- a new lead is saved without a broker (assignment "skipped"), with a notice;
+- the leaderboard ranks every member who has leads, with a notice.
+The UI adds the broker names itself from KPI's GET /members, and shows "#id" when KPI is down.
 Alternatives considered:
-- Let the UI call both services and combine the results for the dashboard: this works without any server-to-server call, but the brief needs one server-side flow, and matching each target's metric to a count is KPI's business logic, which would then live in JavaScript.
-- Keep one /activity call per member, as ADR-2 planned: with routing down, each call waits for its own timeout, so 15 members could make the dashboard hang for 30 seconds. One bulk call waits at most 2 seconds and is one round trip when routing is up.
-- Retry, or cache the last good answer: a retry doubles the wait when the other service really is down. A cache would show old numbers as if they were current, and would need storage of its own. Showing the targets with a clear "actuals unavailable" notice is honest and needs neither.
-- Move the seam, for example by giving routing a copy of the members: that is the duplicated data ADR-3 rejected, and it would have to be kept in sync across two databases.
-Consequences: ADR-2 held. The two functions it named became the only two endpoints that cross the seam, and no SQL had to be rewritten across it. The bulk /activity endpoint is a change from ADR-2, and it is capped at 200 member ids per call. Each service keeps working on its own domain when the other is stopped, which the integration test checks (ADR-9). The cost is weaker consistency at the edges. A lead saved while KPI is down stays unassigned until someone assigns it, because nothing retries it later. The leaderboard fallback can include inactive brokers. And the dashboard's numbers depend on two databases being read at slightly different moments.
+- The UI calls both services and combines the results for the dashboard. That needs no server-to-server call, but the brief asks for one server-side flow, and matching each target's metric to a count is KPI's business logic, which would then live in JavaScript.
+- One /activity call per member, as ADR-2 planned. With routing down, every call waits for its own timeout, so 15 members could make the dashboard hang for 30 seconds. One bulk call waits 2 seconds at most, and it is one round trip when routing is up.
+- Retrying, or caching the last good answer. A retry doubles the wait when the other service really is down. A cache would show old numbers as if they were current, and it would need storage of its own. Showing the targets with a clear "actuals unavailable" notice is honest and needs neither.
+- Moving the seam, for example by giving routing a copy of the members. That is the duplicated data ADR-3 rejected, and I would have to keep it in sync across two databases.
+
+Consequences: ADR-2 held. The two functions it named became the only two endpoints that cross the seam, and I did not have to rewrite any SQL across it. The bulk /activity endpoint is a change from ADR-2, and it accepts at most 200 member ids per call. Each service keeps working on its own domain when the other is stopped, and the integration test checks that (ADR-9). The cost is weaker consistency at the edges. A lead saved while KPI is down stays unassigned, because nothing assigns it later. The leaderboard fallback can include inactive brokers. And the dashboard reads two databases at slightly different moments. On Azure the other service can also be at zero replicas, so the first dashboard or new lead after a quiet period can degrade in the same way while it wakes up (ADR-8).
 
 ## 7. One database and login per service, a numbered-SQL migration runner, and forward-only recovery
 Date: 2026-11-19
-Status: Draft
+Status: Decided
 Context: Assignment 1 had one SQLite file created from schema.sql on first boot. Now each service needs its own SQL Server database that only it can open, and the schema has to change in place once a database holds data. A migration runs on startup against the live database, so a bad one would hit real rows.
 Decision: Each service has its own database and its own user. Locally that is db/init.sql, which is idempotent and creates the kpi and routing databases with a kpi_svc and a routing_svc login, each a user in its own database only. On Azure, infra/setup.sh (section 4) creates contained users once, with sqlcmd. These are users that exist only inside their database, with no server login, created through the server admin, which the apps never use. Each user has db_ddladmin, because each service runs its own migrations, plus db_datareader and db_datawriter, and nothing more: not db_owner, so a service cannot change permissions or drop its database.
-The SQLite schema was ported by hand: INTEGER PRIMARY KEY AUTOINCREMENT became INT IDENTITY, TEXT became NVARCHAR, text dates became DATETIME2 with SYSUTCDATETIME() defaults, lastrowid became OUTPUT INSERTED.id, and the upsert became an UPDATE followed by an INSERT when no row was updated.
+I ported the SQLite schema by hand: INTEGER PRIMARY KEY AUTOINCREMENT became INT IDENTITY, TEXT became NVARCHAR, text dates became DATETIME2 with SYSUTCDATETIME() defaults, lastrowid became OUTPUT INSERTED.id, and the upsert became an UPDATE followed by an INSERT when no row was updated.
 Migrations are numbered SQL files in each service's migrations/ folder, run by a small runner of my own (migrate.py) when the service starts:
 - every applied file is recorded in schema_migrations, so a second start applies nothing;
 - each file runs in one transaction, so a failing file is rolled back completely and is not recorded;
 - a line containing only GO splits a file into batches, because SQL Server cannot use a column added by ALTER TABLE in the same batch.
-gunicorn --preload runs migrations once per container, not once per worker. There is exactly one container per service, so migrations never run twice at the same time.
+Migrations never run twice at the same time. Each app has at most one replica, and gunicorn --preload runs create_app(), and with it the migrations, once in the master process before it starts the workers.
 No data had to move. The Assignment 1 database only ever held local demo data, so the new databases start empty and the idempotent demo seed fills them.
+The migration that changes a table holding data is 002_add_contact_name.sql. It adds leads.contact_name as nullable, fills every existing row with "Lead #<id>", then makes the column NOT NULL: three GO batches in one transaction. I kept it out of the code until Azure held data. On 29 November:
+- the first deploy applied 001 in the routing database at 18:02:12 UTC, and the demo seed added 30 leads;
+- at 18:05 the database had one row in schema_migrations (001) and 30 leads;
+- I merged PR #12, which moved 002 into services/routing/migrations/, and CD deployed it. The routing app applied 002 at startup at 18:13:15 UTC, on the revision jelaawar-ieu2023-routing--latest. Log Analytics has the line "applied migration 002_add_contact_name.sql" once, and schema_migrations has both files;
+- afterwards the table still had the same 30 leads, with the same ids, sources, scores and brokers, and each had contact_name "Lead #<id>". The next two restarts of routing, at 18:16 and 18:17, logged "migrations up to date (2 applied)".
+The evidence is in docs/evidence (002-before.txt, 002-after.txt, 002-migration-log.txt).
 Alternatives considered:
 - Alembic: it works without an ORM, but it adds a package and its own revision chain to learn and explain, while the migrations I need are plain SQL. My runner is about 70 lines, and its tests cover running once, rollback, and a column added and backfilled in a table that holds data.
 - One shared database with a schema per service: it is cheaper, but one login could be granted both schemas by mistake. The brief also requires one serverless database per service.
-- Running migrations from the pipeline instead of at startup: this is safer once there is more than one replica (see ADR-8), but it needs a migration step with database access from GitHub. With one container per service, running them at startup is simpler.
-Consequences: Integrity lost at the seam: leads.assigned_member_id points into another database, so no foreign key can check it (ADR-3 already left it out for this reason). It is compensated in code: routing only assigns ids it just received from KPI's /brokers/active, and KPI never deletes members, it only deactivates them, so an id on a lead always names a member who existed.
+- Running migrations from the pipeline instead of at startup: this is safer once there is more than one replica (see ADR-8), but it needs a migration step with database access from GitHub. With one replica per service, running them at startup is simpler.
+Consequences: Integrity lost at the seam: leads.assigned_member_id points into another database, so no foreign key can check it (ADR-3 already left it out for this reason). I compensate in code: routing only assigns ids it just received from KPI's /brokers/active, and KPI never deletes members, it only deactivates them, so an id on a lead always names a member who existed.
 Recovery plan for a bad migration (forward-only, no down-migrations):
 1. A migration that fails is rolled back by its transaction and is not recorded. The service does not start and its container keeps restarting, while the other service keeps working (ADR-6). The fix is a new commit through CI and CD. Because the failed file never ran anywhere, it may be corrected in place if it also never succeeded in CI or locally; otherwise the fix is a new numbered file.
-2. A migration that succeeds but damages data is never edited. The correction is a new numbered migration. If rows were lost, Azure SQL's automatic backups allow a point-in-time restore of the database to a new database from before the deploy, and the lost rows are copied back from it.
-3. Before a migration that changes existing data, I take the data-before evidence and keep the restore point in mind. later/002_add_contact_name.sql is held back until Azure already holds data, for exactly this reason.
+2. A migration that succeeds but damages data is never edited. The correction is a new numbered migration. If rows were lost, Azure SQL's automatic backups allow a point-in-time restore of the database to a new database from before the deploy, and I copy the lost rows back from it.
+3. Before a migration that changes existing data, I take the data-before evidence and note the time, so I know which restore point to use. I did this for 002: the before queries ran at 18:05 UTC, eight minutes before it was applied.
 
-## 8. Serverless on my own Azure subscription: Container Apps, Azure SQL free-offer databases and a Storage static website, set up once with the Azure CLI
+## 8. Serverless on my own Azure subscription: Container Apps, serverless Azure SQL databases and a Storage static website, set up once with the Azure CLI
 Date: 2026-11-28
-Status: Draft
-Context: The brief (§1a, §7) asks for both services on Azure Container Apps (Consumption, scaling to zero), one serverless Azure SQL database per service on one logical server, a static UI, only pay-per-use resources, and an initial setup documented step by step or done by IaC. It described a shared class resource group, a class service principal and a Static Web App. The professor's deployment guide then replaced that part: each student deploys to their own Azure for Students subscription, the UI is a Storage static website (which is also what the official system.schema.json describes, with ui.storage_account), the pipeline signs in as a user-assigned managed identity through OIDC because IE accounts cannot create service principals, and the databases use the free offer. The guide overrides the earlier decisions in this repository. Azure for Students has no credit card and only five allowed regions, and stops the resources when the credit runs out.
-Decision: Follow the guide exactly. infra/setup.sh creates, once, with Azure CLI commands run section by section in Cloud Shell, in the resource group rg-jelaawar-ieu2023 of my own subscription, and nothing else:
-- the storage account jelaawarieu2023ui (StorageV2, Standard_LRS) with its static website. Its web endpoint is the public URL and the only CORS origin the services accept;
-- the logical server jelaawar-ieu2023-sql with two databases, jelaawar-ieu2023-kpi-db and jelaawar-ieu2023-routing-db: General Purpose, serverless, Gen5, 0.5 to 1 vCore, locally redundant backups, on the free offer with AutoPause when the monthly free limit runs out. The free offer fixes auto-pause at 60 minutes and the maximum size at 32 GB, so the brief's "shortest delay" and "2 GB" cannot be set. Firewall: Azure services only; my IP only while section 4 creates the users. Each service has its own contained user with db_ddladmin, db_datareader and db_datawriter in its own database, not db_owner;
-- the Container Apps environment jelaawar-ieu2023-env, with the Log Analytics workspace Azure creates with it, and the apps jelaawar-ieu2023-kpi and jelaawar-ieu2023-routing: external HTTPS ingress on port 8000, 0 to 1 replicas, 0.25 vCPU and 0.5 GiB, DATABASE_URL as a Container App secret, everything else as plain environment variables. CORS is done in the services' code, because the ingress CORS setting rejects the browser's preflight for JSON requests;
-- the managed identity jelaawar-ieu2023-github, Contributor on the resource group only, with federated credentials for main (by name and by numeric ids);
+Status: Decided
+Context: The brief (§1a, §7) asks for both services on Azure Container Apps on the Consumption plan, scaling to zero, one serverless Azure SQL database per service on one logical server, a static UI, only pay-per-use resources, and an initial setup that is either documented step by step or done with IaC. It described a shared class resource group, a class service principal and a Static Web App. The professor's deployment guide then replaced that part, and it overrides my earlier decisions: each student deploys to their own Azure for Students subscription, the UI is a Storage static website (which is also what the official system.schema.json describes, with ui.storage_account), the pipeline signs in as a user-assigned managed identity through OIDC because IE accounts cannot create service principals, and the databases should use the free offer. Azure for Students needs no credit card, stops the resources when the credit runs out, and only allows five regions. On my subscription those are belgiumcentral, switzerlandnorth, italynorth, polandcentral and denmarkeast.
+Decision: I follow the guide. infra/setup.sh creates everything once, with Azure CLI commands run one section at a time, in the resource group rg-jelaawar-ieu2023, and nothing else:
+- the storage account jelaawarieu2023ui (StorageV2, Standard_LRS) with its static website. Its web endpoint is the public URL and the only origin the services accept for CORS;
+- the SQL server jelaawar-ieu2023-sqldb with two databases, jelaawar-ieu2023-kpi-db and jelaawar-ieu2023-routing-db: General Purpose, serverless, Gen5 (GP_S_Gen5_1), 0.5 to 1 vCore, locally redundant backups, auto-pause after 60 minutes and 2 GB maximum, as the brief asks. 60 minutes is the shortest delay Azure accepts for this SKU here: I tried 15, 20, 30 and 45, and Azure refused each one. The firewall lets in Azure services, and my IP only while section 4 creates the users. Each service has one contained user in its own database with db_ddladmin, db_datareader and db_datawriter, not db_owner;
+- the Container Apps environment jelaawar-ieu2023-env, with the Log Analytics workspace Azure creates with it, and the apps jelaawar-ieu2023-kpi and jelaawar-ieu2023-routing: external HTTPS ingress on port 8000, 0 to 1 replicas, 0.25 vCPU and 0.5 GiB each, DATABASE_URL as a Container App secret and everything else as plain environment variables. CORS is handled in the services' code, because the ingress CORS setting rejects the browser's preflight for JSON requests;
+- the managed identity jelaawar-ieu2023-github, with Contributor on the resource group only and federated credentials for main (by name and by numeric ids);
 - Reader on the resource group for both professors.
-From then on only CD changes anything: new images, the database secrets, config.js and the UI files. Images are on GHCR, made public, so the apps need no registry credentials.
-I keep the Log Analytics workspace. The guide counts it in the allowance, it holds the container logs that the migration evidence needs (ContainerAppConsoleLogs_CL), and the first 5 GB a month are free, far more than two small services write.
+Everything is in switzerlandnorth except the SQL server, which is in denmarkeast; the guide allows the server to be in a different region from the rest. None of westeurope, northeurope, francecentral, swedencentral or germanywestcentral was allowed on my subscription, and denmarkeast has no Container Apps, so the apps could not go there. For the SQL server, switzerlandnorth, italynorth and polandcentral refused to create a new server for my subscription. belgiumcentral and denmarkeast accepted the server but refused the free offer ("Provisioning of free limit database is not supported"), so the databases are normal serverless databases, paid from the Azure for Students credit. The failed attempts also left the name jelaawar-ieu2023-sql unavailable, which is why the server is called jelaawar-ieu2023-sqldb.
+After the setup, only CD changes anything: the images, the database secrets, config.js and the UI files. The images are public on GHCR, so the apps need no registry login. I keep the Log Analytics workspace: the guide counts it in the allowance, it stores the container logs I need as migration evidence (ContainerAppConsoleLogs_CL), and the first 5 GB a month are free, far more than two small services write.
 Alternatives considered:
-- Terraform, which I had written for the earlier class-subscription design (first with a VM, load balancer and DNS zone, then with a Static Web App): it gives a plan before each change and drift detection, but it needs a remote state store, which would be one more resource with its own cost and access, and the guide gives the setup as CLI steps for the README. Every section of setup.sh checks before it creates, so running it again is safe. I removed the Terraform code, the VM and load balancer design, and the Static Web App with its schema workaround once they contradicted the brief and the guide.
-- A Static Web App for the UI: what the brief first said, but the guide and the official schema use a Storage static website, which is cheaper to reason about (storage and bandwidth only) and needs no deployment token.
-- A service principal with a client secret: not possible with an IE account, and a long-lived secret in GitHub would be something to leak and rotate. OIDC gives each run a short-lived token, and only for main.
-- Creating the database users from the pipeline, through a temporary firewall rule for the runner: CD would then need the SQL admin password. With the users made once in setup, CD never connects to a database, and the admin password is not in GitHub at all.
-- Deleting the Log Analytics workspace, or creating the environment without one: it saves nothing inside the free 5 GB, and the logs would only be available live.
-Consequences: Cost model, everything per use:
-- Container Apps bill per second of vCPU and memory while a replica runs, after a monthly free grant, and nothing at zero replicas.
-- Each database bills compute per vCore-second while it runs, inside the free offer's monthly allowance; when that runs out it pauses until the next month instead of billing.
-- Storage bills a few cents for the UI files and its traffic, and Log Analytics nothing under 5 GB a month. GHCR is free.
-An idle system costs close to nothing. (TODO(jad): check the free grant figures on the pricing pages.)
-Scale to zero for the containers: the first request after a quiet period starts a container. Scale to zero for the database: the database pauses after 60 idle minutes, and resuming takes about a minute, with connections failing meanwhile (40613, or DB-Lib 20002/20003 through pymssql). Meanwhile Azure answers the first request with 503 "App port is not ready".
-- db.py retries those errors with exponential backoff (DB_CONNECT_RETRIES=10 on Azure, more than a minute and a half); any other error, such as a wrong password, fails at once.
-- Migrations run at startup, before gunicorn answers. With max replicas 1 they never run twice at once.
-- The UI shows "starting up, retrying" and retries for about 90 seconds before it shows an error, and the CD health check allows 5 minutes.
-- Calls between the services keep their 2-second timeout. When the other app is still at zero replicas, the first dashboard or new lead degrades as if it were down (ADR-6), and that call wakes it for the next request.
-- No health probe calls /health, because it writes to the database and would keep it from ever pausing.
-- The free offer's 60-minute auto-pause means a database stays billed (inside the allowance) for an hour after the last request, longer than the brief's shortest delay.
-At 100x traffic:
-- min replicas 1 or more, so there are no cold starts, and max replicas above 1;
-- migrations moved from startup into one pipeline step, because several replicas would race;
-- databases off the free offer, with auto-pause off and more vCores;
-- a cache for the dashboard's activity counts;
-- the calls between the services moved to internal ingress inside the environment, instead of going out and back in through the public one;
-- a CDN in front of the static website.
+- Terraform, which I had written for the earlier class-subscription design, first with a VM, load balancer and DNS zone, then with a Static Web App. It shows a plan before each change and finds drift, but it needs a remote state store, which would be one more resource with its own cost and access, and the guide gives the setup as CLI steps for the README. Each section of setup.sh checks before it creates, so running it again is safe. I removed the Terraform code, the VM and load-balancer design and the Static Web App with its schema workaround once they contradicted the brief and the guide.
+- A Static Web App for the UI, as the brief first said. The guide and the official schema use a Storage static website instead, which only costs storage and traffic and needs no deployment token.
+- A service principal with a client secret. An IE account cannot create one, and a long-lived secret in GitHub would be one more thing to leak and rotate. With OIDC each run gets a short-lived token, and only for main.
+- Creating the database users from the pipeline, through a temporary firewall rule for the runner. CD would then need the SQL admin password. Because the users are made once in setup, CD never connects to a database, and the admin password is not in GitHub at all.
+- Deleting the Log Analytics workspace, or creating the environment without one. It saves nothing inside the free 5 GB, and I could only read the logs live.
+- The free database offer, as the guide says. I tried it in every allowed region that would create a SQL server, and Azure refused it in all of them. Dropping serverless for a fixed-size database would cost money every hour, so I kept serverless with auto-pause and pay from the credit.
+
+Consequences: Everything is billed per use:
+- Container Apps bill per second of vCPU and memory while a replica runs, and nothing at zero replicas. The Consumption plan has a free grant of 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests per subscription per month (azure.microsoft.com/pricing/details/container-apps). One replica at 0.25 vCPU and 0.5 GiB uses 0.25 vCPU-seconds and 0.5 GiB-seconds per second, so the grant covers about 200 hours of one running replica a month, or 100 hours for each app.
+- Each database bills compute per second while it is online, at least 0.5 vCore, and nothing for compute while it is paused; storage (2 GB at most, plus backups) is billed all the time, but it is small. Without the free offer this comes out of my Azure for Students credit, and when the credit runs out Azure stops the resources instead of charging me.
+- Storage costs a few cents for the UI files and their traffic, Log Analytics nothing under 5 GB a month, and GHCR nothing.
+An idle system costs close to nothing: the apps stay inside the free grant, and the only cost that runs all the time is the databases' storage.
+The environment Azure created is an express Container Apps environment, which does not accept a revision suffix. My first CD run against it, run 46275257860 (https://github.com/Jadelaawar42027/devops-teamManagement/actions/runs/46275257860), built and pushed both images and then failed at az containerapp update with ExpressRevisionSuffixNotSupported, because CD named each new revision after the run. PR #11 removed --revision-suffix. Azure still makes a new revision whenever the image or GIT_SHA changes, so nothing was lost, and the next run (46292520775) deployed and passed the health check.
+Scaling to zero has a price: cold starts. The first request after a quiet period starts a container, and the database pauses after 60 idle minutes. Resuming takes about a minute, and meanwhile connections fail (40613, or DB-Lib 20002/20003 through pymssql) and Azure answers the first request with 503 "App port is not ready". I handle it like this:
+- db.py retries exactly those errors with backoff (DB_CONNECT_RETRIES=10 on Azure, more than a minute and a half), and any other error, like a wrong password, fails at once;
+- migrations run at startup, before gunicorn answers, and with at most one replica they never run twice at the same time;
+- the UI shows "starting up, retrying" and retries for about 90 seconds before it shows an error, and the CD health check waits up to 5 minutes;
+- calls between the services keep their 2-second timeout, so when the other app is still at zero replicas the first dashboard or new lead degrades as if it were down (ADR-6), and that call wakes it for the next request;
+- no Azure health probe calls /health on a timer, because it writes to the database and would stop it from ever pausing. The UI checks /health every 20 seconds, but only while someone has the page open.
+The 60-minute auto-pause also means each database keeps running, and billing about 0.5 vCore from my credit, for an hour after the last request. That is the main running cost of the system, and it is why nothing should call /health on a timer.
+At 100x traffic I would:
+- set min replicas to 1 or more, so there are no cold starts, and max replicas above 1;
+- run the migrations in one pipeline step instead of at startup, because several replicas would race;
+- turn auto-pause off and give the databases more vCores;
+- cache the dashboard's activity counts;
+- send the calls between the services through internal ingress inside the environment, instead of out and back in through the public one;
+- put a CDN in front of the static website.
+
+## 9. CI gates every change on a real SQL Server and the real compose stack, and CD deploys only what CI passed, through OIDC
+Date: 2026-11-29
+Status: Decided
+Context: The brief asks for every push to be linted, tested and built, at least 70% coverage of the core logic in each service, an integration test across the seam, system.yaml and the OpenAPI files validated, and deploys from main only, after CI passed on the same commit. CI must never touch Azure SQL, because every connection wakes the database and is billed. ADR-4 tested the service modules against SQLite and left the routes untested, and neither fits any more: the SQL is now T-SQL, and the routes now hold the handling for when the other service fails.
+Decision: CI (.github/workflows/ci.yml) runs on every push to a branch other than main, on every pull request, and through workflow_call as the first job of CD, so a merge to main is tested once, on exactly the commit that gets deployed. It gates on:
+- per service: ruff (lint and format), then pytest against a SQL Server 2022 service container. The test session creates a fresh database, runs the real migrations into it and drops it at the end. Coverage of service.py and migrate.py fails under 70%. Then docker build with provenance off, the same build CD pushes;
+- the integration test: docker compose up on the runner, then tests/integration/test_seam.py against both services, with nothing stubbed. It runs with both services up (the dashboard's actuals equal routing's counts, and an outcome recorded in routing changes the dashboard), with routing stopped (targets without actuals, with a notice) and with KPI stopped (the lead is saved unassigned). After a restart of both, each must log "migrations up to date" and apply nothing;
+- openapi-spec-validator on both OpenAPI files, check-jsonschema of system.yaml against the official system.schema.json, actionlint on the workflows and shellcheck on infra/setup.sh.
+CD (.github/workflows/cd.yml) runs on push to main. Its deploy job needs the ci job, and it:
+1. pushes both images to GHCR, tagged with the commit SHA;
+2. signs in to Azure with azure/login through OIDC as the managed identity (ADR-8), with only ids stored in GitHub;
+3. sets each app's DATABASE_URL secret from the two database password secrets, without connecting to a database;
+4. points both Container Apps at the SHA-tagged images, with GIT_SHA set, as a new revision;
+5. writes config.js with the two apps' URLs and uploads ui/ to the static website;
+6. polls both /health endpoints for up to 5 minutes with backoff, and fails unless both answer 200 with a version equal to the SHA, so an old revision that is still answering cannot pass.
+Alternatives considered:
+- Only a stubbed integration test. Stubs with responses are fast and predictable, and I use them in the unit tests for every failure path (timeout, connection error, error status). But a stub repeats my own assumptions about the other service. The bugs that really happen at a seam are configuration bugs (a wrong URL, path, port or JSON field name), and only the real stack catches them.
+- SQLite in the tests, as in ADR-4. It is fast, but production runs T-SQL, so IDENTITY, OUTPUT INSERTED.id, GO batches, transactional DDL and the date ranges would all go untested.
+- CD started by workflow_run after a separate CI run on main. It works, but the deployed commit has to be passed along by hand (head_sha), and CI runs twice for every merge. Calling ci.yml from CD keeps the gate and the deploy in one run.
+- Running the migrations from CD against Azure. That is safer with several replicas (ADR-8), but CD would need database access and the admin password.
+
+Consequences: Nothing reaches Azure unless lint, 210 tests, both image builds, the seam test on the real stack and the spec checks have passed on that exact commit. Coverage is 100% of service.py and migrate.py in both services. That number only counts the core logic; app.py, db.py and web.py are also run by the route and connection tests. What I deliberately do not test:
+- the static UI: there are no browser tests, and I check it by hand at desktop and mobile widths with each service stopped, which also shows the "starting up, retrying" notice;
+- infra/setup.sh against Azure, because CI has no Azure access: CI only runs shellcheck on it, and I ran it by hand once;
+- a real cold start and the 40613 resume path: the retry rules are unit-tested with a stubbed connection, and the real one shows up in the CD health check and the logs;
+- load and performance.
 
 ## 10. Still no login: the public deployment runs without authentication
 Date: 2026-11-19
-Status: Draft
-Context: ADR-5 left login out of Assignment 1 and said it "must be added before the public Azure deployment in Assignment 2". That deployment now exists. The UI is a public Storage static website, and both services have public HTTPS URLs, because the browser calls them directly (ADR-8). Every route is open, so anyone who finds a URL can:
-- read the team, its targets and every lead;
-- add members and leads, change targets, deactivate members and record outcomes.
-Nothing can be deleted: members are only deactivated, and leads have no delete endpoint. Migration 002 adds the name of the person behind each lead, which makes the leads table personal data once real names go in. The brief requires no new features, and the deadline is three days away.
-Decision: Do not build authentication in this assignment. Keep the system to demo data only: invented names, @example.com emails, and leads made by the seed or by hand, never real customers. Superseding ADR-5's consequence, the deployment goes public without login, and this entry records the risk and the conditions for building it.
-The reason is that a login that is not a toy is a third feature area, larger than either domain:
-- The UI is static and lives on a different origin from the two services. A cookie session set by one service would not reach the other, so it needs tokens: the UI signs the user in, and sends a token that both services verify on every request.
+Status: Decided
+Context: ADR-5 left login out of Assignment 1 and said it "must be added before the public Azure deployment in Assignment 2". That deployment now exists. The UI is a public Storage static website, and both services have public HTTPS URLs, because the browser calls them directly (ADR-8). Every route is open, so anyone who finds a URL can read the team, its targets and every lead, and can add members and leads, change targets, deactivate members and record outcomes. Nothing can be deleted: members are only deactivated, and leads have no delete endpoint. Migration 002 adds the name of the person behind each lead, which makes the leads table personal data once real names go in. The brief asks for no new features, and the deadline was three days away when I decided this.
+Decision: I do not build authentication in this assignment. I keep the system to demo data only: invented names, @example.com emails, and leads made by the seed or by hand, never real customers. This supersedes the consequence in ADR-5: the deployment goes public without login, and this entry records the risk and when I would build it. A real login is a third feature area, bigger than either domain:
+- The UI is static and lives on a different origin from the two services. A cookie session set by one service would not reach the other, so it needs tokens: the UI signs the user in and sends a token that both services check on every request.
 - It also needs CORS with credentials, a way to give the professor and graders access, and roles if managers and brokers should see different things.
-- Doing it properly means a central identity provider, Microsoft Entra ID, which needs an app registration in the IE tenant. A student account cannot create one.
+- Doing it properly means a central identity provider, Microsoft Entra ID, which needs an app registration in the IE tenant, and a student account cannot create one.
 - The brief puts the credit on the split, the pipeline and the deployment.
 Alternatives considered:
-- Container Apps' built-in authentication ("Easy Auth") with Entra ID: no code in the services, but it still needs the app registration. It is also built for pages served by the app itself, so a static UI on another origin would still need tokens.
-- Moving the UI to a Static Web App for its built-in login: it would protect the UI's files, but not the two Container Apps, which the browser calls directly on other origins. Putting the services behind it as "linked backends" needs the Standard tier, a fixed monthly cost.
-- One shared password checked by both services (an API key in a header): simple, but the key would have to live in the static UI's JavaScript, where anyone can read it. It hides the app rather than securing it.
-- Username and password login inside each service, with signed tokens: the most control, and the most code: a users table, password hashing, token signing and checking in both services, and changes to every endpoint in both OpenAPI documents.
-- IP restrictions on the Container Apps' ingress: cheap, but the graders' addresses are unknown, and the brief requires the live URL to stay reachable.
-Consequences: Anyone can change the demo data before or during grading. Recovery is easy but manual: a member can be reactivated only through SQL, wrong targets can be overwritten, and junk leads stay. Bots that find the static website cost almost nothing, but any that call a service start a Container App and wake its database, which bills while it runs (ADR-8). No real or personal data may be entered while this holds.
-I would build authentication as soon as any one of these is true:
+- Container Apps' built-in authentication ("Easy Auth") with Entra ID. It needs no code in the services, but it still needs the app registration, and it is built for pages served by the app itself, so a static UI on another origin would still need tokens.
+- Moving the UI to a Static Web App for its built-in login. It would protect the UI's files, but not the two Container Apps, which the browser calls directly on other origins. Putting the services behind it as "linked backends" needs the Standard tier, which has a fixed monthly cost.
+- One shared password checked by both services (an API key in a header). It is simple, but the key would have to live in the static UI's JavaScript, where anyone can read it. It hides the app instead of securing it.
+- Username and password login inside each service, with signed tokens. It gives the most control and needs the most code: a users table, password hashing, token signing and checking in both services, and changes to every endpoint in both OpenAPI files.
+- IP restrictions on the Container Apps' ingress. Cheap, but I do not know the graders' addresses, and the brief requires the live URL to stay reachable.
+
+Consequences: Anyone can change the demo data before or during grading. Fixing it is easy but manual: a member can only be reactivated through SQL, wrong targets can be overwritten, and junk leads stay. Bots that find the static website cost almost nothing, but any that call a service start a Container App and wake its database, which is billed while it runs (ADR-8). No real or personal data may go in while this holds. I would build authentication as soon as one of these is true:
 1. real customer or staff data goes in, at the latest with the contact names from migration 002;
-2. the app is used by anyone outside this assignment, or stays online after grading;
-3. different people need different rights, for example managers set targets while brokers only record outcomes.
-The order would be:
-1. an Entra ID app registration, requested from IT, with sign-in in the UI (Microsoft's MSAL library);
-2. both services checking the Entra ID token on every request except /health, through a small shared check in web.py;
-3. a roles claim or a roles table in KPI, if the rights in condition 3 are needed.
-HTTPS is already in place on every part of the system.
+2. anyone outside this assignment uses the app, or it stays online after grading;
+3. different people need different rights, for example managers set targets and brokers only record outcomes.
+I would build it in this order: an Entra ID app registration requested from IT, with sign-in in the UI through Microsoft's MSAL library; then both services checking the Entra ID token on every request except /health, through one small shared check in web.py; then a roles claim or a roles table in KPI, if condition 3 applies. HTTPS is already in place on every part of the system.

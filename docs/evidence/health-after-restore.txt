@@ -1,0 +1,4 @@
+2026-11-29T18:17:40Z https://jelaawar-ieu2023-kpi.agreeablebay-b7cfad0a.switzerlandnorth.azurecontainerapps.io/health -> {"db":"ok","status":"ok","version":"7df822936268425a5958f18d274e25b83a9b59cf"}
+ HTTP 200
+2026-11-29T18:17:41Z https://jelaawar-ieu2023-routing.agreeablebay-b7cfad0a.switzerlandnorth.azurecontainerapps.io/health -> {"db":"ok","status":"ok","version":"7df822936268425a5958f18d274e25b83a9b59cf"}
+ HTTP 200

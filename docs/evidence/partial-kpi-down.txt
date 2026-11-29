@@ -1,0 +1,4 @@
+-- 2026-11-29T18:17:27Z routing KPI_URL=https://kpi-down.invalid; POST /leads
+{"assignment":"skipped","band":"hot","lead":{"assigned_at":null,"assigned_member_id":null,"contact_name":"Partial failure test","created_at":"2026-11-29T18:17:28.333436Z","id":31,"score":80,"source":"partial-failure-test"},"notice":"KPI service unavailable: lead saved without a broker."}
+
+HTTP 201
