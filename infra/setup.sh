@@ -31,12 +31,13 @@
 set -euo pipefail
 
 # ---------------------------------------------------------------------------------------------
-# Settings. LOCATION and SQL_LOCATION are yours to fill in after section 1.
+# Settings. LOCATION and SQL_LOCATION come from section 1's list of allowed regions.
 # ---------------------------------------------------------------------------------------------
-SUBSCRIPTION="Azure for Students"
-LOCATION=""                # TODO(jad): one region from section 1's list, used for everything
-SQL_LOCATION=""            # TODO(jad): the same region, or another one from the list if the
-                           # free database offer is not available there (section 4 says so)
+SUBSCRIPTION="291a0bb2-2dcb-4ed6-b997-05dcbd0d2fd3"   # Azure for Students (IE University tenant), by id
+LOCATION="switzerlandnorth"   # everything except the SQL server
+SQL_LOCATION="denmarkeast"     # switzerlandnorth, italynorth and polandcentral refused new SQL
+                               # servers for this subscription, and no allowed region offered the
+                               # free database offer, so the SQL server is here, without it
 
 PREFIX="jelaawar-ieu2023"
 RG="rg-${PREFIX}"
@@ -44,7 +45,7 @@ UI_STORAGE="jelaawarieu2023ui"
 ENV_NAME="${PREFIX}-env"
 KPI_APP="${PREFIX}-kpi"
 ROUTING_APP="${PREFIX}-routing"
-SQL_SERVER="${PREFIX}-sql"
+SQL_SERVER="${PREFIX}-sqldb"
 KPI_DB="${PREFIX}-kpi-db"
 ROUTING_DB="${PREFIX}-routing-db"
 IDENTITY="${PREFIX}-github"
@@ -224,7 +225,7 @@ section_3() {
 }
 
 # ---------------------------------------------------------------------------------------------
-# 4. SQL server, two serverless databases on the free offer, one contained user per database
+# 4. SQL server, two serverless databases, one contained user per database
 # ---------------------------------------------------------------------------------------------
 section_4() {
   need_sql_location
@@ -249,11 +250,13 @@ section_4() {
       --admin-user "${SQL_ADMIN_USER}" --admin-password "${SQL_ADMIN_PASSWORD}" --output none
   fi
 
-  # General Purpose, serverless, Gen5, 0.5-1 vCore, locally redundant backups, on the free offer.
-  # The free offer fixes auto-pause at 60 minutes and the size at 32 GB: --auto-pause-delay and
-  # --max-size must NOT be passed ("Only default value ... is allowed for Free Limit database").
+  # General Purpose, serverless, Gen5, 0.5-1 vCore, locally redundant backups, auto-pause and
+  # 2 GB, as the brief asks. Not on the free offer: belgiumcentral and denmarkeast, the only
+  # allowed regions that accepted a new SQL server, answered "Provisioning of free limit database
+  # is not supported", so the databases are paid from the Azure for Students credit. 60 minutes is the shortest auto-pause Azure accepts
+  # for GP_S_Gen5_1 here (15, 20, 30 and 45 were refused).
   for db in "${KPI_DB}" "${ROUTING_DB}"; do
-    say "Database ${db} (serverless, free offer)"
+    say "Database ${db} (serverless, auto-pause 60 min, 2 GB)"
     if az sql db show --name "${db}" --server "${SQL_SERVER}" --resource-group "${RG}" --output none 2>/dev/null; then
       echo "  already exists"
     else
@@ -261,9 +264,9 @@ section_4() {
         --edition GeneralPurpose --compute-model Serverless --family Gen5 \
         --min-capacity 0.5 --capacity 1 \
         --backup-storage-redundancy Local \
-        --use-free-limit true --free-limit-exhaustion-behavior AutoPause \
+        --auto-pause-delay 60 --max-size 2GB \
         --output none \
-        || fail "creating ${db} failed. If it says 'free limit database is not supported', set SQL_LOCATION to another region from section 1's list, delete the server (az sql server delete -n ${SQL_SERVER} -g ${RG}) and run section 4 again."
+        || fail "creating ${db} failed: read the error above. A region that refuses the server or the database needs another SQL_LOCATION from section 1's list."
     fi
   done
 
@@ -294,7 +297,7 @@ section_4() {
   az sql server show --name "${SQL_SERVER}" --resource-group "${RG}" \
     --query "{server:fullyQualifiedDomainName, location:location, admin:administratorLogin}" -o table
   az sql db list --server "${SQL_SERVER}" --resource-group "${RG}" \
-    --query "[?name!='master'].{database:name, sku:currentServiceObjectiveName, minVcores:minCapacity, autoPauseMin:autoPauseDelay, maxGB:to_string(maxSizeBytes), freeLimit:useFreeLimit, backups:currentBackupStorageRedundancy}" -o table
+    --query "[?name!='master'].{database:name, sku:currentServiceObjectiveName, minVcores:minCapacity, autoPauseMin:autoPauseDelay, maxBytes:to_string(maxSizeBytes), backups:currentBackupStorageRedundancy}" -o table
   az sql server firewall-rule list --server "${SQL_SERVER}" --resource-group "${RG}" \
     --query "[].{rule:name, from:startIpAddress, to:endIpAddress}" -o table
   echo "Users: ${KPI_DB_USER} in ${KPI_DB}, ${ROUTING_DB_USER} in ${ROUTING_DB} (db_ddladmin, db_datareader, db_datawriter)."
@@ -415,7 +418,9 @@ section_6() {
   rg_id=$(az group show --name "${RG}" --query id -o tsv)
 
   say "Contributor on ${RG} only"
-  if [ "$(az role assignment list --assignee "${principal_id}" --scope "${rg_id}" --role Contributor --query "length(@)" -o tsv)" != "0" ]; then
+  # filtered on the object id in the query: --assignee would look the identity up in Entra ID,
+  # which fails for a minute after it is created
+  if [ "$(az role assignment list --scope "${rg_id}" --role Contributor --query "length([?principalId=='${principal_id}'])" -o tsv 2>/dev/null || echo 0)" -gt 0 ] 2>/dev/null; then
     echo "  already assigned"
   else
     # a brand-new identity can take a minute to be visible to role assignments
@@ -447,7 +452,7 @@ section_6() {
 
   say "Done"
   echo "Identity ${IDENTITY}: client id ${client_id}"
-  az role assignment list --assignee "${principal_id}" --scope "${rg_id}" --query "[].{role:roleDefinitionName, scope:scope}" -o table
+  az role assignment list --scope "${rg_id}" --query "[?principalId=='${principal_id}'].{role:roleDefinitionName, scope:scope}" -o table
   az identity federated-credential list --identity-name "${IDENTITY}" --resource-group "${RG}" \
     --query "[].{name:name, subject:subject, issuer:issuer, audience:audiences[0]}" -o table
   echo "If azure/login later says 'No matching federated identity record', its error shows the subject"

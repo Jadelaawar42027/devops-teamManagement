@@ -4,9 +4,8 @@
 # is created once by infra/setup.sh in my own Azure for Students subscription.
 student: jelaawar.ieu2023
 prefix: jelaawar-ieu2023
-# TODO(jad): replace with the web endpoint printed by infra/setup.sh section 3 (no trailing
-# slash). Azure picks the zone number (z1, z6, z33, ...) when it creates the storage account.
-public_url: https://jelaawarieu2023ui.zN.web.core.windows.net
+# the storage account's static website endpoint (infra/setup.sh section 3)
+public_url: https://jelaawarieu2023ui.z1.web.core.windows.net
 
 ui:
   path: ui
@@ -16,7 +15,7 @@ ui:
 azure:
   resource_group: rg-jelaawar-ieu2023
   container_apps_environment: jelaawar-ieu2023-env
-  sql_server: jelaawar-ieu2023-sql
+  sql_server: jelaawar-ieu2023-sqldb
   registry: ghcr.io/jadelaawar42027
 
 services:
