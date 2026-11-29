@@ -133,11 +133,10 @@ jobs:
           KPI_IMAGE: ${{ steps.image.outputs.kpi }}
           ROUTING_IMAGE: ${{ steps.image.outputs.routing }}
         run: |
-          suffix="r${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           az containerapp update --name "$PREFIX-kpi" --resource-group "$RESOURCE_GROUP" \
-            --image "$KPI_IMAGE" --set-env-vars "GIT_SHA=$SHA" --revision-suffix "$suffix" --output none
+            --image "$KPI_IMAGE" --set-env-vars "GIT_SHA=$SHA" --output none
           az containerapp update --name "$PREFIX-routing" --resource-group "$RESOURCE_GROUP" \
-            --image "$ROUTING_IMAGE" --set-env-vars "GIT_SHA=$SHA" --revision-suffix "$suffix" --output none
+            --image "$ROUTING_IMAGE" --set-env-vars "GIT_SHA=$SHA" --output none
 
       - name: Read the services' and the UI's addresses
         id: urls
