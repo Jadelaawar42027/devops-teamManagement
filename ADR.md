@@ -80,7 +80,7 @@ Consequences: ADR-2 held. The two functions it named became the only two endpoin
 Date: 2026-11-19
 Status: Draft
 Context: Assignment 1 had one SQLite file created from schema.sql on first boot. Now each service needs its own SQL Server database that only it can open, and the schema has to change in place once a database holds data. A migration runs on startup against the live database, so a bad one would hit real rows.
-Decision: Each service has its own database and its own user. Locally that is db/init.sql, which is idempotent and creates the kpi and routing databases with a kpi_svc and a routing_svc login, each a user in its own database only. On Azure, the pipeline creates contained users with infra/scripts/create_db_users.py. These are users that exist only inside their database, with no server login, created through the server admin, which the apps never use. Each user is db_owner of its own database, because each service runs its own migrations.
+Decision: Each service has its own database and its own user. Locally that is db/init.sql, which is idempotent and creates the kpi and routing databases with a kpi_svc and a routing_svc login, each a user in its own database only. On Azure, infra/setup.sh (section 4) creates contained users once, with sqlcmd. These are users that exist only inside their database, with no server login, created through the server admin, which the apps never use. Each user has db_ddladmin, because each service runs its own migrations, plus db_datareader and db_datawriter, and nothing more: not db_owner, so a service cannot change permissions or drop its database.
 The SQLite schema was ported by hand: INTEGER PRIMARY KEY AUTOINCREMENT became INT IDENTITY, TEXT became NVARCHAR, text dates became DATETIME2 with SYSUTCDATETIME() defaults, lastrowid became OUTPUT INSERTED.id, and the upsert became an UPDATE followed by an INSERT when no row was updated.
 Migrations are numbered SQL files in each service's migrations/ folder, run by a small runner of my own (migrate.py) when the service starts:
 - every applied file is recorded in schema_migrations, so a second start applies nothing;
@@ -98,45 +98,48 @@ Recovery plan for a bad migration (forward-only, no down-migrations):
 2. A migration that succeeds but damages data is never edited. The correction is a new numbered migration. If rows were lost, Azure SQL's automatic backups allow a point-in-time restore of the database to a new database from before the deploy, and the lost rows are copied back from it.
 3. Before a migration that changes existing data, I take the data-before evidence and keep the restore point in mind. later/002_add_contact_name.sql is held back until Azure already holds data, for exactly this reason.
 
-## 8. Serverless on Azure: Container Apps, Azure SQL serverless and a Static Web App, created by Terraform
-Date: 2026-11-20
+## 8. Serverless on my own Azure subscription: Container Apps, Azure SQL free-offer databases and a Storage static website, set up once with the Azure CLI
+Date: 2026-11-28
 Status: Draft
-Context: The brief (§1a, §7) fixes the hosting: both services on Azure Container Apps (Consumption plan, scaling to zero), one serverless Azure SQL database per service on one logical server, and the UI on one Azure Static Web App. Only pay-per-use resources are allowed; anything with a fixed monthly cost needs a justification here. Each student may create at most 2 Container Apps, 2 serverless databases and 1 Static Web App in the shared class resource group, "not even temporarily". The free choice is how the infrastructure is defined: Azure CLI commands in the workflow, or IaC.
-Decision: Terraform in infra/terraform creates, in the class resource group, read through a data source and never created:
-- the logical server jelaawar-ieu2023-sql and two serverless databases, jelaawar-ieu2023-kpi-db and jelaawar-ieu2023-routing-db: GP_S_Gen5_1 (0.5 to 1 vCore), auto-pause after 15 minutes (the shortest Azure allows; the provider rejects 14), 2 GB, locally redundant backups. The firewall allows Azure services only;
-- the Container Apps environment jelaawar-ieu2023-env on the Consumption plan, and the two apps jelaawar-ieu2023-kpi and jelaawar-ieu2023-routing. Each has public HTTPS ingress, min 0 and max 1 replicas, the image tagged with the commit SHA from GHCR, its DATABASE_URL as a Container App secret, and CORS_ORIGINS set to the Static Web App's origin;
-- the Static Web App jelaawar-ieu2023-ui on the Free tier, whose URL is the public URL of the system.
-The environment is the one resource the brief does not list among the allowance. Container Apps cannot exist without one, the brief's own system.yaml names it (<prefix>-env), and on the Consumption plan it costs nothing by itself. Nothing else is created:
-- no Log Analytics workspace, which bills per GB; logs are streamed live with az containerapp logs show;
-- no Azure Container Registry, because GHCR is free;
-- no storage of my own: the Terraform state lives where the professor provides it.
-The PDF and the provided system.schema.json conflict on UI hosting. The PDF (§1a, §5, §7.1, §7.2, §7.6, the one-Static-Web-App allowance, and the grading line "UI deployed to Static Web Apps") requires a Static Web App, and its own system.yaml example uses ui.static_web_app. The schema instead requires ui.storage_account, a Storage static website, and rejects any other field. I follow the PDF, so system.yaml truthfully names the Static Web App. CI still validates system.yaml against the provided schema, through a copy with exactly one allowance: the ui object may have static_web_app instead of storage_account, and exactly one of the two. That copy is made by scripts/patch_schema_for_swa.py, and every other constraint stays as it is, including additionalProperties: false. The CI log prints the diff. system.schema.json itself is untouched. If a corrected schema is provided, the script detects it and the patch step is removed.
+Context: The brief (§1a, §7) asks for both services on Azure Container Apps (Consumption, scaling to zero), one serverless Azure SQL database per service on one logical server, a static UI, only pay-per-use resources, and an initial setup documented step by step or done by IaC. It described a shared class resource group, a class service principal and a Static Web App. The professor's deployment guide then replaced that part: each student deploys to their own Azure for Students subscription, the UI is a Storage static website (which is also what the official system.schema.json describes, with ui.storage_account), the pipeline signs in as a user-assigned managed identity through OIDC because IE accounts cannot create service principals, and the databases use the free offer. The guide overrides the earlier decisions in this repository. Azure for Students has no credit card and only five allowed regions, and stops the resources when the credit runs out.
+Decision: Follow the guide exactly. infra/setup.sh creates, once, with Azure CLI commands run section by section in Cloud Shell, in the resource group rg-jelaawar-ieu2023 of my own subscription, and nothing else:
+- the storage account jelaawarieu2023ui (StorageV2, Standard_LRS) with its static website. Its web endpoint is the public URL and the only CORS origin the services accept;
+- the logical server jelaawar-ieu2023-sql with two databases, jelaawar-ieu2023-kpi-db and jelaawar-ieu2023-routing-db: General Purpose, serverless, Gen5, 0.5 to 1 vCore, locally redundant backups, on the free offer with AutoPause when the monthly free limit runs out. The free offer fixes auto-pause at 60 minutes and the maximum size at 32 GB, so the brief's "shortest delay" and "2 GB" cannot be set. Firewall: Azure services only; my IP only while section 4 creates the users. Each service has its own contained user with db_ddladmin, db_datareader and db_datawriter in its own database, not db_owner;
+- the Container Apps environment jelaawar-ieu2023-env, with the Log Analytics workspace Azure creates with it, and the apps jelaawar-ieu2023-kpi and jelaawar-ieu2023-routing: external HTTPS ingress on port 8000, 0 to 1 replicas, 0.25 vCPU and 0.5 GiB, DATABASE_URL as a Container App secret, everything else as plain environment variables. CORS is done in the services' code, because the ingress CORS setting rejects the browser's preflight for JSON requests;
+- the managed identity jelaawar-ieu2023-github, Contributor on the resource group only, with federated credentials for main (by name and by numeric ids);
+- Reader on the resource group for both professors.
+From then on only CD changes anything: new images, the database secrets, config.js and the UI files. Images are on GHCR, made public, so the apps need no registry credentials.
+I keep the Log Analytics workspace. The guide counts it in the allowance, it holds the container logs that the migration evidence needs (ContainerAppConsoleLogs_CL), and the first 5 GB a month are free, far more than two small services write.
 Alternatives considered:
-- Azure CLI commands in the workflow: imperative, so a second run fails or duplicates resources unless every command checks first, and there is no plan to read before a change is applied. Terraform compares the code with the state and changes only the difference, and the same files document the infrastructure.
-- Bicep: also declarative and Azure-native, with no state file to host. But Terraform's plan output and state make each change explicit, and the same tool works beyond Azure.
-- A VM behind a load balancer with a DNS zone: an earlier draft of mine built this, and I removed it. The brief puts virtual machines out of scope as always-on compute, and the load balancer and VM cost money every hour.
-Consequences: Cost model: everything bills only while used.
-- Container Apps bill per second of vCPU and memory while a replica runs, inside a monthly free grant, and nothing at zero replicas.
-- The databases bill compute per second while running (0.5 vCore minimum) and only storage while paused.
-- The Static Web App is free.
-An idle system costs only the databases' storage (TODO: check with the Azure pricing calculator).
-Scale to zero for the containers: the first request after a quiet period waits for a container to start. Scale to zero for the database: the database may be paused, and resuming takes up to about a minute, with connections refused meanwhile (error 40613).
-- db.py retries with exponential backoff (DB_CONNECT_RETRIES=10, about 90 seconds).
-- Migrations run at startup, before gunicorn answers. With max_replicas 1 they can never run twice at once.
-- The UI waits up to 90 seconds before showing an error, and the pipeline's health check allows 3 minutes.
-- Calls between the services keep their 2-second timeout. So when the other app is still at zero replicas, the first dashboard or new lead degrades as if it were down (ADR-6), and that call wakes it for the next request.
+- Terraform, which I had written for the earlier class-subscription design (first with a VM, load balancer and DNS zone, then with a Static Web App): it gives a plan before each change and drift detection, but it needs a remote state store, which would be one more resource with its own cost and access, and the guide gives the setup as CLI steps for the README. Every section of setup.sh checks before it creates, so running it again is safe. I removed the Terraform code, the VM and load balancer design, and the Static Web App with its schema workaround once they contradicted the brief and the guide.
+- A Static Web App for the UI: what the brief first said, but the guide and the official schema use a Storage static website, which is cheaper to reason about (storage and bandwidth only) and needs no deployment token.
+- A service principal with a client secret: not possible with an IE account, and a long-lived secret in GitHub would be something to leak and rotate. OIDC gives each run a short-lived token, and only for main.
+- Creating the database users from the pipeline, through a temporary firewall rule for the runner: CD would then need the SQL admin password. With the users made once in setup, CD never connects to a database, and the admin password is not in GitHub at all.
+- Deleting the Log Analytics workspace, or creating the environment without one: it saves nothing inside the free 5 GB, and the logs would only be available live.
+Consequences: Cost model, everything per use:
+- Container Apps bill per second of vCPU and memory while a replica runs, after a monthly free grant, and nothing at zero replicas.
+- Each database bills compute per vCore-second while it runs, inside the free offer's monthly allowance; when that runs out it pauses until the next month instead of billing.
+- Storage bills a few cents for the UI files and its traffic, and Log Analytics nothing under 5 GB a month. GHCR is free.
+An idle system costs close to nothing. (TODO(jad): check the free grant figures on the pricing pages.)
+Scale to zero for the containers: the first request after a quiet period starts a container. Scale to zero for the database: the database pauses after 60 idle minutes, and resuming takes about a minute, with connections failing meanwhile (40613, or DB-Lib 20002/20003 through pymssql). Meanwhile Azure answers the first request with 503 "App port is not ready".
+- db.py retries those errors with exponential backoff (DB_CONNECT_RETRIES=10 on Azure, more than a minute and a half); any other error, such as a wrong password, fails at once.
+- Migrations run at startup, before gunicorn answers. With max replicas 1 they never run twice at once.
+- The UI shows "starting up, retrying" and retries for about 90 seconds before it shows an error, and the CD health check allows 5 minutes.
+- Calls between the services keep their 2-second timeout. When the other app is still at zero replicas, the first dashboard or new lead degrades as if it were down (ADR-6), and that call wakes it for the next request.
 - No health probe calls /health, because it writes to the database and would keep it from ever pausing.
+- The free offer's 60-minute auto-pause means a database stays billed (inside the allowance) for an hour after the last request, longer than the brief's shortest delay.
 At 100x traffic:
-- min_replicas 1 or more, so there are no cold starts, and max_replicas above 1;
-- migrations moved from startup into one pipeline step, because replicas would race;
-- auto-pause turned off, with more vCores;
+- min replicas 1 or more, so there are no cold starts, and max replicas above 1;
+- migrations moved from startup into one pipeline step, because several replicas would race;
+- databases off the free offer, with auto-pause off and more vCores;
 - a cache for the dashboard's activity counts;
-- the calls between the services moved to internal ingress, instead of going out and back in through the public one.
+- the calls between the services moved to internal ingress inside the environment, instead of going out and back in through the public one;
+- a CDN in front of the static website.
 
 ## 10. Still no login: the public deployment runs without authentication
 Date: 2026-11-19
 Status: Draft
-Context: ADR-5 left login out of Assignment 1 and said it "must be added before the public Azure deployment in Assignment 2". That deployment now exists. The UI is a public Static Web App, and both services have public HTTPS URLs, because the browser calls them directly (ADR-8). Every route is open, so anyone who finds a URL can:
+Context: ADR-5 left login out of Assignment 1 and said it "must be added before the public Azure deployment in Assignment 2". That deployment now exists. The UI is a public Storage static website, and both services have public HTTPS URLs, because the browser calls them directly (ADR-8). Every route is open, so anyone who finds a URL can:
 - read the team, its targets and every lead;
 - add members and leads, change targets, deactivate members and record outcomes.
 Nothing can be deleted: members are only deactivated, and leads have no delete endpoint. Migration 002 adds the name of the person behind each lead, which makes the leads table personal data once real names go in. The brief requires no new features, and the deadline is three days away.
@@ -144,15 +147,15 @@ Decision: Do not build authentication in this assignment. Keep the system to dem
 The reason is that a login that is not a toy is a third feature area, larger than either domain:
 - The UI is static and lives on a different origin from the two services. A cookie session set by one service would not reach the other, so it needs tokens: the UI signs the user in, and sends a token that both services verify on every request.
 - It also needs CORS with credentials, a way to give the professor and graders access, and roles if managers and brokers should see different things.
-- Doing it properly means a central identity provider, Microsoft Entra ID, which needs an app registration in the IE tenant. Neither the class service principal nor a student account can create one.
+- Doing it properly means a central identity provider, Microsoft Entra ID, which needs an app registration in the IE tenant. A student account cannot create one.
 - The brief puts the credit on the split, the pipeline and the deployment.
 Alternatives considered:
 - Container Apps' built-in authentication ("Easy Auth") with Entra ID: no code in the services, but it still needs the app registration. It is also built for pages served by the app itself, so a static UI on another origin would still need tokens.
-- The Static Web App's built-in login (GitHub or Microsoft accounts, available on the Free tier): it protects the UI's files, but not the two Container Apps, which the browser calls directly on other origins. Putting the services behind the Static Web App as "linked backends" needs the Standard tier, a fixed monthly cost.
+- Moving the UI to a Static Web App for its built-in login: it would protect the UI's files, but not the two Container Apps, which the browser calls directly on other origins. Putting the services behind it as "linked backends" needs the Standard tier, a fixed monthly cost.
 - One shared password checked by both services (an API key in a header): simple, but the key would have to live in the static UI's JavaScript, where anyone can read it. It hides the app rather than securing it.
 - Username and password login inside each service, with signed tokens: the most control, and the most code: a users table, password hashing, token signing and checking in both services, and changes to every endpoint in both OpenAPI documents.
 - IP restrictions on the Container Apps' ingress: cheap, but the graders' addresses are unknown, and the brief requires the live URL to stay reachable.
-Consequences: Anyone can change the demo data before or during grading. Recovery is easy but manual: a member can be reactivated only through SQL, wrong targets can be overwritten, and junk leads stay. Bots that find the Static Web App cost nothing, but any that call a service start a Container App and wake its database, which bills while it runs (ADR-8). No real or personal data may be entered while this holds.
+Consequences: Anyone can change the demo data before or during grading. Recovery is easy but manual: a member can be reactivated only through SQL, wrong targets can be overwritten, and junk leads stay. Bots that find the static website cost almost nothing, but any that call a service start a Container App and wake its database, which bills while it runs (ADR-8). No real or personal data may be entered while this holds.
 I would build authentication as soon as any one of these is true:
 1. real customer or staff data goes in, at the latest with the contact names from migration 002;
 2. the app is used by anyone outside this assignment, or stays online after grading;
