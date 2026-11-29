@@ -13,26 +13,10 @@ What is here
                              leads, runs 002 and checks the backfill), the integration test, and
                              the UI (form field, Contact column, lead detail)
 
-Before applying
-  1. The live app on Azure shows demo leads (<routing_url>/leads returns 30; routing_url is
-     printed by the CD run, or: az containerapp show -g rg-sdd-3a -n jelaawar-ieu2023-routing
-     --query properties.configuration.ingress.fqdn -o tsv).
-  2. Take the "before" evidence: a screenshot of the Leads page, and the JSON of the leads
-     saved to a file (curl -s https://<routing fqdn>/leads > before.json).
+Rehearsed on 2026-11-28 against the current code: the patch applies with no offsets, the routing
+tests pass (114, 100% core coverage), and on a local database already holding 33 leads, running
+as routing_svc (db_ddladmin + db_datareader + db_datawriter), the service logged
+"applied migration 002_add_contact_name.sql" once and kept every row.
 
-Apply (from the repository root, on a new branch)
-  git switch -c migration-002-contact-name
-  git mv later/002_add_contact_name.sql services/routing/migrations/002_add_contact_name.sql
-  git apply later/002-contact-name.patch
-  git rm later/002-contact-name.patch later/README.txt
-
-Check locally
-  cd services/routing && DATABASE_URL='mssql://sa:...@localhost:11433/master' pytest --cov
-  docker compose up -d --build   (the local database already has data: routing's log shows
-                                  "applied migration 002_add_contact_name.sql" once, and old
-                                  leads show "Lead #<id>" as their contact)
-
-Then commit, push, open a PR, and merge. CD deploys it. Take the "after" evidence: the CD run
-link, the routing startup log line
-  (az containerapp logs show -g rg-sdd-3a -n jelaawar-ieu2023-routing --type console --tail 300 | grep migrat),
-and the leads again (same ids, sources and scores, now with contact_name).
+The full steps, with the evidence to take before and after, are in README.md, section
+"Migration 002 on Azure".

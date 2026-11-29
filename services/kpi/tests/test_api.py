@@ -101,6 +101,24 @@ def test_cors_only_for_the_configured_origin(conn, monkeypatch):
     assert client.options("/members", headers={"Origin": "https://ui.example"}).status_code == 204
 
 
+def test_cors_preflight_for_a_json_put(conn, monkeypatch):
+    # the storage endpoint is often copied with a trailing slash; the browser's Origin never has one
+    monkeypatch.setenv("CORS_ORIGINS", "https://jelaawarieu2023ui.z6.web.core.windows.net/")
+    client = app_module.create_app(migrate=False).test_client()
+    preflight = client.options(
+        "/members/1/targets",
+        headers={
+            "Origin": "https://jelaawarieu2023ui.z6.web.core.windows.net",
+            "Access-Control-Request-Method": "PUT",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert preflight.status_code == 204
+    assert preflight.headers["Access-Control-Allow-Origin"] == "https://jelaawarieu2023ui.z6.web.core.windows.net"
+    assert "PUT" in preflight.headers["Access-Control-Allow-Methods"]
+    assert preflight.headers["Access-Control-Allow-Headers"] == "Content-Type"
+
+
 # --- roles and members ---
 
 

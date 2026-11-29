@@ -94,7 +94,7 @@ services:
       retries: 3
       start_period: 30s
 
-  # The UI: stock nginx serving ui/ as static files (no Dockerfile), like the Static Web App
+  # The UI: stock nginx serving ui/ as static files (no Dockerfile), like the storage static website
   # on Azure. The browser then calls kpi (port 8001) and routing (port 8002) directly, so
   # CORS works locally exactly as it does in production.
   ui:

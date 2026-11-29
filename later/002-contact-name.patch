@@ -24,10 +24,10 @@ index b139a96..a0cb255 100644
                  return bad_request(str(exc))
              band = service.band_for_score(score)
 diff --git a/services/routing/openapi.yaml b/services/routing/openapi.yaml
-index 8a60cf8..be4d0d7 100644
+index 8db0bf0..dad4d1e 100644
 --- a/services/routing/openapi.yaml
 +++ b/services/routing/openapi.yaml
-@@ -85,8 +85,9 @@ paths:
+@@ -83,8 +83,9 @@ paths:
            application/json:
              schema:
                type: object
@@ -38,7 +38,7 @@ index 8a60cf8..be4d0d7 100644
                  source: { type: string, description: Trimmed; must not be empty }
                  score:
                    description: Whole number from 0 to 100 (a string holding one is accepted)
-@@ -279,9 +280,13 @@ components:
+@@ -277,9 +278,13 @@ components:
  
      Lead:
        type: object
@@ -137,7 +137,7 @@ index 59d8570..abda588 100644
  
  def get_lead(conn, lead_id):
 diff --git a/services/routing/tests/test_api.py b/services/routing/tests/test_api.py
-index ade561c..97250f0 100644
+index 9fb238f..e27e729 100644
 --- a/services/routing/tests/test_api.py
 +++ b/services/routing/tests/test_api.py
 @@ -86,11 +86,12 @@ def test_unknown_path_is_json_404(client):
@@ -497,10 +497,10 @@ index f104966..1c8a28a 100644
        h("td", { class: "num" }, String(lead.score)),
        h("td", {}, stageTag(lead.stage)),
 diff --git a/ui/styles.css b/ui/styles.css
-index 0ae6f4e..b06eb41 100644
+index 135b7ba..f60b006 100644
 --- a/ui/styles.css
 +++ b/ui/styles.css
-@@ -247,6 +247,11 @@ button, input, select { font: inherit; color: inherit; }
+@@ -253,6 +253,11 @@ button, input, select { font: inherit; color: inherit; }
  .cell-sub { font-size: 13px; color: var(--ink-3); }
  .cell-source a { color: var(--ink); text-decoration: none; text-transform: capitalize; }
  .cell-source a:hover { color: var(--accent-ink); text-decoration: underline; }
@@ -512,7 +512,7 @@ index 0ae6f4e..b06eb41 100644
  .member-id { color: var(--ink-2); }
  .member-name { display: inline-flex; align-items: center; flex-wrap: wrap; }
  .confirm-text { font-size: 13px; color: var(--danger-ink); margin-right: 8px; }
-@@ -422,7 +427,7 @@ a, button, select, .segment { -webkit-tap-highlight-color: rgba(10, 122, 116, 0.
+@@ -428,7 +433,7 @@ a, button, select, .segment { -webkit-tap-highlight-color: rgba(10, 122, 116, 0.
  .input, .input-select { color: var(--ink); background-color: var(--surface); }
  .input:disabled { background-color: var(--surface-2); color: var(--ink-3); }
  .section-title, .member-card-name, .empty-title, .banner-title { text-wrap: balance; }

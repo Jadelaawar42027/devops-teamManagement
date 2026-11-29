@@ -63,7 +63,7 @@ def test_every_request_is_logged_with_method_path_status_and_duration(client, ca
 
 
 def test_cors_only_for_the_configured_origin(conn, monkeypatch):
-    # on Azure the UI (Static Web App) calls routing from another origin
+    # on Azure the UI (storage static website) calls routing from another origin
     monkeypatch.setenv("CORS_ORIGINS", "https://ui.example")
     client = app_module.create_app(migrate=False).test_client()
     allowed = client.get("/leads", headers={"Origin": "https://ui.example"})

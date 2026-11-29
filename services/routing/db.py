@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import time
 from urllib.parse import unquote, urlparse
 
@@ -7,10 +8,19 @@ import pymssql
 
 log = logging.getLogger(__name__)
 
-# Azure SQL serverless returns 40613 ("database not currently available")
-# while it resumes from auto-pause, which can take up to about a minute.
+# Azure SQL serverless returns 40613 ("database not currently available") while it resumes
+# from auto-pause, which can take up to about a minute. Through pymssql (FreeTDS) the same
+# wait often shows up as DB-Lib 20002 (connection failed) or 20003 (connection timed out).
+# Only these are retried; anything else, such as a wrong password (18456), fails at once.
 RETRY_ATTEMPTS = int(os.environ.get("DB_CONNECT_RETRIES", "8"))
 RETRY_FIRST_DELAY_S = 1.0
+TRANSIENT_ERRORS = re.compile(r"\b(40613|40197|40501|20002|20003|20009)\b")
+
+
+def is_transient(exc):
+    # pymssql puts the error number first in args, and the server's message (which may
+    # mention 40613 inside a DB-Lib error) after it
+    return bool(TRANSIENT_ERRORS.search(" ".join(str(arg) for arg in exc.args)))
 
 
 def parse_database_url(url):
@@ -43,9 +53,12 @@ def get_connection(attempts=None):
                 timeout=30,
                 as_dict=True,
                 tds_version="7.4",
+                # Azure SQL only accepts encrypted connections. The pymssql wheels bundle
+                # FreeTDS built with OpenSSL, so no system FreeTDS or libssl is needed.
+                encryption="require",
             )
         except pymssql.Error as exc:
-            if attempt == attempts:
+            if attempt == attempts or not is_transient(exc):
                 raise
             log.warning("db connect failed (attempt %d/%d), retrying in %.0fs: %s", attempt, attempts, delay, exc)
             time.sleep(delay)
