@@ -1,20 +1,20 @@
 # yaml-language-server: $schema=./system.schema.json
-# Machine-readable description of the deployed system, in the format of assignment §8a.
-# CI validates it against system.schema.json. Every Azure name here is created by Terraform
-# in infra/terraform/, in the class resource group.
+# Machine-readable description of the deployed system, in the format of assignment §8a. CI
+# validates it against system.schema.json, the official copy, unchanged. Every Azure name here
+# is created once by infra/setup.sh in my own Azure for Students subscription.
 student: jelaawar.ieu2023
 prefix: jelaawar-ieu2023
-# TODO(jad): after the first deploy, replace with the Static Web App's URL (Terraform output
-# ui_url; Azure picks the random part of the name when it creates the app).
-public_url: https://TODO-after-first-deploy.azurestaticapps.net
+# TODO(jad): replace with the web endpoint printed by infra/setup.sh section 3 (no trailing
+# slash). Azure picks the zone number (z1, z6, z33, ...) when it creates the storage account.
+public_url: https://jelaawarieu2023ui.zN.web.core.windows.net
 
 ui:
   path: ui
-  static_web_app: jelaawar-ieu2023-ui
+  storage_account: jelaawarieu2023ui
   calls: [kpi, routing]
 
 azure:
-  resource_group: rg-sdd-3a # TODO(jad): rg-sdd-3a or rg-sdd-3b, your class
+  resource_group: rg-jelaawar-ieu2023
   container_apps_environment: jelaawar-ieu2023-env
   sql_server: jelaawar-ieu2023-sql
   registry: ghcr.io/jadelaawar42027
@@ -29,13 +29,13 @@ services:
     migrations: services/kpi/migrations
     env:
       PORT: { default: 8000, description: Port gunicorn listens on }
-      DATABASE_URL: { secret: true, description: "Connection string of the kpi database, mssql://kpi_svc:<password>@<server>:1433/<database>" }
-      ROUTING_URL: { default: "http://routing:8000", description: Base URL of the routing service }
+      DATABASE_URL: { secret: true, description: "Connection string of the kpi database, mssql://kpi_svc:<password>@<server>:1433/<database>; on Azure a Container App secret set by CD from the KPI_DB_PASSWORD GitHub secret" }
+      ROUTING_URL: { default: "http://routing:8000", description: "Base URL of the routing service; on Azure the routing Container App's HTTPS URL" }
       ROUTING_TIMEOUT_S: { default: 2, description: Timeout in seconds for calls to routing }
-      SEED_DEMO: { default: "", description: "1 loads demo data on start, only while the members table is empty" }
-      CORS_ORIGINS: { default: "", description: "Comma-separated origins allowed to call the API from a browser: the UI's origin" }
-      GIT_SHA: { default: dev, description: "Version reported by /health; the pipeline sets the commit SHA" }
-      DB_CONNECT_RETRIES: { default: 8, description: "Connection attempts with backoff, so a paused database can resume" }
+      SEED_DEMO: { default: "", description: "1 loads demo data on start, only while the members table is empty; 1 on Azure" }
+      CORS_ORIGINS: { default: "", description: "Comma-separated origins allowed to call the API from a browser; on Azure the storage static website endpoint" }
+      GIT_SHA: { default: dev, description: "Version reported by /health; CD sets the commit SHA" }
+      DB_CONNECT_RETRIES: { default: 8, description: "Connection attempts with backoff, so a paused database can resume; 10 on Azure" }
     calls:
       - service: routing
         url_env: ROUTING_URL
@@ -55,13 +55,13 @@ services:
     migrations: services/routing/migrations
     env:
       PORT: { default: 8000, description: Port gunicorn listens on }
-      DATABASE_URL: { secret: true, description: "Connection string of the routing database, mssql://routing_svc:<password>@<server>:1433/<database>" }
-      KPI_URL: { default: "http://kpi:8000", description: Base URL of the KPI service }
+      DATABASE_URL: { secret: true, description: "Connection string of the routing database, mssql://routing_svc:<password>@<server>:1433/<database>; on Azure a Container App secret set by CD from the ROUTING_DB_PASSWORD GitHub secret" }
+      KPI_URL: { default: "http://kpi:8000", description: "Base URL of the KPI service; on Azure the kpi Container App's HTTPS URL" }
       KPI_TIMEOUT_S: { default: 2, description: Timeout in seconds for calls to KPI }
-      SEED_DEMO: { default: "", description: "1 loads demo leads on start, only while the leads table is empty (needs KPI's brokers)" }
-      CORS_ORIGINS: { default: "", description: "Comma-separated origins allowed to call the API from a browser: the UI's origin" }
-      GIT_SHA: { default: dev, description: "Version reported by /health; the pipeline sets the commit SHA" }
-      DB_CONNECT_RETRIES: { default: 8, description: "Connection attempts with backoff, so a paused database can resume" }
+      SEED_DEMO: { default: "", description: "1 loads demo leads on start, only while the leads table is empty (needs KPI's brokers); 1 on Azure" }
+      CORS_ORIGINS: { default: "", description: "Comma-separated origins allowed to call the API from a browser; on Azure the storage static website endpoint" }
+      GIT_SHA: { default: dev, description: "Version reported by /health; CD sets the commit SHA" }
+      DB_CONNECT_RETRIES: { default: 8, description: "Connection attempts with backoff, so a paused database can resume; 10 on Azure" }
     calls:
       - service: kpi
         url_env: KPI_URL
