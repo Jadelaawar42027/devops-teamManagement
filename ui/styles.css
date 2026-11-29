@@ -203,6 +203,12 @@ button, input, select { font: inherit; color: inherit; }
 .banner-success .banner-icon { background: var(--accent); }
 .form-card .banner, .section-card .banner, .result-card .banner { margin-bottom: 4px; }
 
+/* cold start: shown above the page while a call waits for a service to start */
+.wake-notice { max-width: 1180px; }
+.wake-notice:not(:empty) { margin-bottom: 20px; }
+.wake-banner { grid-template-columns: 24px minmax(0, 1fr); box-shadow: inset 3px 0 0 var(--notice-mark); }
+.wake-banner .spinner { margin: 3px; border-color: #f1dfb0; border-top-color: var(--notice-mark); }
+
 /* ---------- states ---------- */
 .empty { padding: 40px 24px; background: var(--surface); border-radius: var(--radius); display: grid; gap: 6px; justify-items: start; }
 .empty-title { font-size: 16px; font-weight: 650; }

@@ -8,8 +8,14 @@ export const SERVICES = {
 };
 
 // On Azure the first request after idle starts a container (scaled to zero) and may find
-// its database paused, which takes up to about a minute to resume: wait 90 seconds.
-const TIMEOUT_MS = 90000;
+// its database paused, which takes up to about a minute to resume. Meanwhile Azure answers
+// 503 "App port is not ready" after about 30 seconds, without CORS headers, so the browser
+// usually reports it as a network error. Both are retried, with a "starting up" notice, for
+// up to 90 seconds; only then does the page show an error.
+const WAKE_BUDGET_MS = 90000;
+const ATTEMPT_TIMEOUT_MS = 45000;
+const RETRY_DELAYS_MS = [2000, 4000, 8000, 10000];
+const STARTING_STATUSES = new Set([502, 503, 504]);
 
 export class ApiError extends Error {
   // kind: "unavailable" (down, unreachable, timed out), "not_found", "rejected" (4xx), "server" (5xx)
@@ -21,28 +27,72 @@ export class ApiError extends Error {
   }
 }
 
-async function request(service, path, { method = "GET", body } = {}) {
-  const svc = SERVICES[service];
+async function send(svc, path, method, body, timeoutMs) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  let response;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    response = await fetch(svc.base + path, {
+    return await fetch(svc.base + path, {
       method,
       headers: body === undefined ? {} : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: controller.signal,
       cache: "no-store",
     });
-  } catch (err) {
-    const message = err.name === "AbortError"
-      ? `The ${svc.name} did not answer within ${TIMEOUT_MS / 1000} seconds.`
-      : `Could not reach the ${svc.name}: it is down, or your connection is.`;
-    announce(service, false);
-    throw new ApiError(service, 0, "unavailable", message);
   } finally {
     clearTimeout(timer);
   }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Sends the request, and while the service looks like it is starting (503/502/504, a network
+// error, or no answer in time) tries again with backoff until WAKE_BUDGET_MS is used up.
+async function sendWhileStarting(service, path, method, body) {
+  const svc = SERVICES[service];
+  const deadline = Date.now() + WAKE_BUDGET_MS;
+  let tries = 0;
+  let waking = false;
+  try {
+    for (;;) {
+      let failure;
+      try {
+        const left = deadline - Date.now();
+        const response = await send(svc, path, method, body, Math.max(1000, Math.min(ATTEMPT_TIMEOUT_MS, left)));
+        if (!STARTING_STATUSES.has(response.status)) return response;
+        failure = "starting";
+      } catch (err) {
+        failure = err.name === "AbortError" ? "timeout" : "network";
+      }
+      // A POST or PUT that got no answer may still have been saved: sending it again could
+      // save it twice. A network error or a 503 from Azure means it never reached the app.
+      const unsafe = failure === "timeout" && method !== "GET";
+      const wait = RETRY_DELAYS_MS[Math.min(tries, RETRY_DELAYS_MS.length - 1)];
+      if (unsafe || Date.now() + wait >= deadline) {
+        announce(service, false);
+        throw new ApiError(service, 0, "unavailable", unavailableMessage(svc, failure, tries));
+      }
+      tries += 1;
+      if (!waking) {
+        waking = true;
+        signalWaking(service, true);
+      }
+      await sleep(wait);
+    }
+  } finally {
+    if (waking) signalWaking(service, false);
+  }
+}
+
+function unavailableMessage(svc, failure, tries) {
+  const waited = tries > 0 ? " It did not start within a minute and a half." : "";
+  if (failure === "timeout") return `The ${svc.name} did not answer in time.${waited}`;
+  if (failure === "starting") return `The ${svc.name} is unavailable right now.${waited}`;
+  return `Could not reach the ${svc.name}: it is down, or your connection is.${waited}`;
+}
+
+async function request(service, path, { method = "GET", body } = {}) {
+  const svc = SERVICES[service];
+  const response = await sendWhileStarting(service, path, method, body);
 
   let data = null;
   try {
@@ -53,10 +103,6 @@ async function request(service, path, { method = "GET", body } = {}) {
   }
   const serverMessage = data && typeof data.error === "string" ? data.error : null;
 
-  if (response.status === 502 || response.status === 503 || response.status === 504) {
-    announce(service, false);
-    throw new ApiError(service, response.status, "unavailable", `The ${svc.name} is unavailable right now.`);
-  }
   announce(service, true);
   if (response.status === 404) {
     throw new ApiError(service, 404, "not_found", capitalise(serverMessage || "Not found."));
@@ -82,6 +128,18 @@ function capitalise(text) {
 // Lets the sidebar status react immediately when a call shows a service went up or down.
 function announce(service, up) {
   window.dispatchEvent(new CustomEvent("service-seen", { detail: { service, up } }));
+}
+
+// Counts the calls currently waiting for a service to start; app.js shows the notice while
+// any are waiting.
+const wakingCalls = { kpi: 0, routing: 0 };
+function signalWaking(service, started) {
+  wakingCalls[service] = Math.max(0, wakingCalls[service] + (started ? 1 : -1));
+  window.dispatchEvent(new CustomEvent("service-waking", { detail: { service, waking: wakingCalls[service] > 0 } }));
+}
+
+export function isWaking(service) {
+  return wakingCalls[service] > 0;
 }
 
 // Runs promises side by side and never throws: each result is {ok, value} or {ok: false, error}.
@@ -125,8 +183,8 @@ export const api = {
 export async function health(service) {
   const svc = SERVICES[service];
   const controller = new AbortController();
-  // long enough for a cold start (see TIMEOUT_MS), so a service that is only waking up is
-  // not reported as unreachable
+  // long enough for Azure's own 503 on a cold start (about 30 s), so a service that is only
+  // waking up is not reported as unreachable too early
   const timer = setTimeout(() => controller.abort(), 60000);
   try {
     const response = await fetch(svc.base + "/health", { cache: "no-store", signal: controller.signal });

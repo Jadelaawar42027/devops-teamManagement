@@ -1,5 +1,5 @@
 // Hash router: #/path?query. Each view module exports render(ctx) and fills ctx.root.
-import { health } from "./api.js";
+import { health, isWaking, SERVICES } from "./api.js";
 import { banner, clear, emptyState, h } from "./dom.js";
 import * as dashboard from "./views/dashboard.js";
 import * as leadDetail from "./views/lead-detail.js";
@@ -19,7 +19,8 @@ const ROUTES = [
   { pattern: /^\/leaderboard$/, view: leaderboard, nav: "leaderboard" },
 ];
 
-const main = document.getElementById("main");
+// views render into #view, so the cold-start notice above it survives a page change
+const main = document.getElementById("view");
 let renderCount = 0;
 
 function parseHash() {
@@ -100,9 +101,35 @@ function setStatus(service, state, text) {
 
 async function checkHealth() {
   const [kpi, routing] = await Promise.all([health("kpi"), health("routing")]);
-  setStatus("kpi", kpi.state, kpi.text);
-  setStatus("routing", routing.state, routing.text);
+  for (const [service, result] of [["kpi", kpi], ["routing", routing]]) {
+    // while a page is still retrying a service that is starting, keep saying so
+    if (isWaking(service)) setStatus(service, "degraded", "Starting up…");
+    else setStatus(service, result.state, result.text);
+  }
 }
+
+// ---------- cold start notice ----------
+
+// On Azure a service scaled to zero takes up to about a minute and a half to answer its first
+// request. api.js retries meanwhile and fires "service-waking"; this shows what is going on.
+const wakeNotice = document.getElementById("wake-notice");
+window.addEventListener("service-waking", (e) => {
+  const { service, waking } = e.detail;
+  setStatus(service, waking ? "degraded" : "unknown", waking ? "Starting up…" : "Checking…");
+  if (!waking) checkHealth();
+  const names = Object.keys(SERVICES).filter(isWaking).map((s) => SERVICES[s].name.replace(/ service$/, ""));
+  if (names.length === 0) {
+    wakeNotice.replaceChildren();
+    return;
+  }
+  const subject = names.length === 1 ? `The ${names[0]} service is` : `The ${names.join(" and ")} services are`;
+  wakeNotice.replaceChildren(
+    h("div", { class: "banner banner-notice wake-banner" },
+      h("span", { class: "spinner", "aria-hidden": "true" }),
+      h("div", { class: "banner-body" },
+        h("p", { class: "banner-title" }, `${subject} starting up, retrying…`),
+        h("p", { class: "banner-text" }, "After a quiet period Azure starts the service again and wakes its database. This can take up to a minute and a half."))));
+});
 
 // A page's call just succeeded or failed: if that contradicts the sidebar, ask /health again
 // (it can tell "service down" from "database down", which a failed call cannot).
