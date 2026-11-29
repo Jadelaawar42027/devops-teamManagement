@@ -79,7 +79,7 @@ Both services read these environment variables (with defaults, also in `system.y
 
 ### Database migrations
 
-Each service runs its own numbered SQL files from `migrations/` on start (`migrate.py`). Applied files are recorded in a `schema_migrations` table, so a second start applies nothing. Each file runs in one transaction, so a failed migration leaves nothing half-applied. Every schema change after `001` is a new numbered file, and an applied file is never edited. `later/` holds migration 002 and its code changes, to be applied once Azure holds data (see "Migration 002 on Azure").
+Each service runs its own numbered SQL files from `migrations/` on start (`migrate.py`). Applied files are recorded in a `schema_migrations` table, so a second start applies nothing. Each file runs in one transaction, so a failed migration leaves nothing half-applied. Every schema change after `001` is a new numbered file, and an applied file is never edited. Routing's `002_add_contact_name.sql` changes the `leads` table, which already holds data; it was applied on Azure on 2026-11-29 (see "Migration 002 on Azure").
 
 ## Run one service alone
 
@@ -119,7 +119,7 @@ DATABASE_URL='mssql://sa:Test_Sa_Passw0rd@localhost:11433/master' pytest --cov -
 ruff check . && ruff format --check .
 ```
 
-`--cov` measures `service.py` and `migrate.py`, the core logic (`[tool.coverage.run]` in `pyproject.toml`). CI fails under 70%. Current result: **kpi 100% (104 tests), routing 100% (106 tests)**.
+`--cov` measures `service.py` and `migrate.py`, the core logic (`[tool.coverage.run]` in `pyproject.toml`). CI fails under 70%. Current result: **kpi 100% (104 tests), routing 100% (114 tests)**.
 
 ### Cross-service integration test
 
@@ -174,7 +174,9 @@ Changes reach `main` only through pull requests, and every merge to `main` is de
   5. writes `ui/config.js` with the two apps' HTTPS URLs and uploads `ui/` to the storage account's `$web` container, with the account key fetched at run time and masked in the log;
   6. polls both `/health` endpoints for up to 5 minutes with backoff, and fails unless both answer 200 with `version` equal to the SHA. It then prints the public URL.
 
-**The first deploy fails, on purpose.** New GHCR packages are private, so Azure cannot pull them ("Authentication failed when pulling container image"). After the first run has pushed them: github.com → my profile → Packages → `kpi` → Package settings → Change visibility → Public, the same for `routing`, then "Re-run failed jobs". The images hold no secrets. If the error stays with public packages, the image was built without `provenance: false`.
+**GHCR packages must be public.** New GHCR packages are private, so Azure cannot pull them ("Authentication failed when pulling container image"). After the first run has pushed them: github.com → my profile → Packages → `kpi` → Package settings → Change visibility → Public, the same for `routing`, then "Re-run failed jobs". The images hold no secrets. If the error stays with public packages, the image was built without `provenance: false`.
+
+**The environment rejects revision suffixes.** The Container Apps environment is an express environment, so `az containerapp update` must not pass `--revision-suffix` (CD run [46275257860](https://github.com/Jadelaawar42027/devops-teamManagement/actions/runs/46275257860) failed with `ExpressRevisionSuffixNotSupported`; fixed in PR #11). Azure still makes a new revision when the image or `GIT_SHA` changes.
 
 **Cold starts.** Both apps scale to zero, and the databases pause after 60 idle minutes (the shortest Azure allows for them). The first request after a quiet period starts a container, which may find its database paused: resuming takes about a minute, and meanwhile Azure answers `503 "App port is not ready"`. The services connect with retries and backoff, the UI shows "… is starting up, retrying…" and retries for about 90 seconds before it shows an error, and the CD health check waits up to 5 minutes. Migrations run at startup, and with at most one replica they never run twice at once.
 
@@ -214,30 +216,23 @@ Each service logs one line per request (method, path, status, duration) and one 
 
 ## Migration 002 on Azure
 
-Migration `002_add_contact_name.sql` adds `leads.contact_name`, fills existing rows with `Lead #<id>` and then makes the column required. It waits in `later/` until the first deploy has put the demo leads into the Azure routing database, so the report can show the same rows before and after.
+Migration `002_add_contact_name.sql` adds `leads.contact_name`, fills existing rows with `Lead #<id>` and then makes the column required. It was held back until the first deploy had put the demo leads into the Azure routing database, and applied on 2026-11-29 through PR #12. The evidence is in [`docs/evidence/`](docs/evidence/):
 
-1. Check the live database holds leads: `curl -s https://<routing fqdn>/leads` returns 30 leads.
-2. "Before" evidence: a screenshot of the Leads page, and the rows themselves. Run the queries below in the portal's Query editor for `jelaawar-ieu2023-routing-db` (it offers to add your IP to the firewall; remove the rule afterwards):
+| File | What it shows |
+| --- | --- |
+| `002-before.txt` | 18:05 UTC: `schema_migrations` holds only `001_init.sql` (applied 18:02:12), 30 leads, the first 10 rows |
+| `002-migration-log.txt` | Log Analytics: `applied migration 002_add_contact_name.sql` once, at 18:13:15 UTC, on revision `jelaawar-ieu2023-routing--latest` |
+| `002-after.txt` | 18:14 UTC: both migrations recorded, still 30 leads, the same rows, each with `contact_name = Lead #<id>` |
+| `migration-log-both-services.txt` | every migration line of both apps, including `migrations up to date (2 applied)` on the next restarts |
+| `health-*.txt`, `partial-*.txt`, `cd-runs.txt`, `azure-resources.txt` | `/health` after each deploy, the partial-failure responses, the CD run links, and the resources in the resource group |
 
-   ```sql
-   SELECT version, applied_at FROM schema_migrations ORDER BY version;
-   SELECT COUNT(*) AS leads FROM leads;
-   SELECT TOP 10 id, source, score, assigned_member_id, created_at FROM leads ORDER BY id;
-   SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'leads' ORDER BY ORDINAL_POSITION;
-   ```
+To repeat the checks: run the queries below in the portal's Query editor for `jelaawar-ieu2023-routing-db` (it offers to add your IP to the firewall; remove the rule afterwards), and the Log Analytics query in "Reading the logs" with `| where Log_s has "migration"`.
 
-3. On a new branch: move `later/002_add_contact_name.sql` into `services/routing/migrations/`, apply `later/002-contact-name.patch`, delete what is left of `later/`, open a pull request and merge it. CD deploys it.
-4. "After" evidence: the CD run link; the startup log line `applied migration 002_add_contact_name.sql`, once, from Log Analytics:
-
-   ```
-   ContainerAppConsoleLogs_CL
-   | where ContainerAppName_s == "jelaawar-ieu2023-routing"
-   | where Log_s has "migration"
-   | project TimeGenerated, RevisionName_s, Log_s
-   | order by TimeGenerated asc
-   ```
-
-   and the same queries again, plus `SELECT TOP 10 id, contact_name, source, score FROM leads ORDER BY id;`: same count, same ids, sources and scores, now with a contact name.
+```sql
+SELECT version, applied_at FROM schema_migrations ORDER BY version;
+SELECT COUNT(*) AS leads FROM leads;
+SELECT TOP 10 id, contact_name, source, score FROM leads ORDER BY id;
+```
 
 ## Leaked secrets
 

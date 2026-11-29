@@ -1,0 +1,48 @@
+-- 2026-11-29T18:14:26Z on jelaawar-ieu2023-sqldb/jelaawar-ieu2023-routing-db
+
+> SELECT * FROM schema_migrations;
+version applied_at
+------- ----------
+001_init.sql 2026-11-29 18:02:12.1404948
+002_add_contact_name.sql 2026-11-29 18:13:15.6659941
+
+(2 rows affected)
+
+> SELECT COUNT(*) AS lead_count FROM leads;
+lead_count
+----------
+30
+
+(1 row affected)
+
+> SELECT TOP 10 id, source, score, assigned_member_id FROM leads ORDER BY id;
+id source score assigned_member_id
+-- ------ ----- ------------------
+1 website 11 1
+2 referral 48 2
+3 boat show 85 3
+4 phone 21 1
+5 website 58 2
+6 referral 95 3
+7 boat show 31 1
+8 phone 68 2
+9 website 4 3
+10 referral 41 1
+
+(10 rows affected)
+
+> SELECT TOP 10 id, contact_name, source, score FROM leads ORDER BY id;
+id contact_name source score
+-- ------------ ------ -----
+1 Lead #1 website 11
+2 Lead #2 referral 48
+3 Lead #3 boat show 85
+4 Lead #4 phone 21
+5 Lead #5 website 58
+6 Lead #6 referral 95
+7 Lead #7 boat show 31
+8 Lead #8 phone 68
+9 Lead #9 website 4
+10 Lead #10 referral 41
+
+(10 rows affected)

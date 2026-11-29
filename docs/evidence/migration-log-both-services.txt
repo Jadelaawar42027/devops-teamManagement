@@ -1,0 +1,11 @@
+-- 2026-11-29T18:27:02Z Log Analytics: ContainerAppConsoleLogs_CL | where ContainerAppName_s in ("jelaawar-ieu2023-routing", "jelaawar-ieu2023-kpi") | where Log_s contains "migration" | project TimeGenerated, ContainerAppName_s, RevisionName_s, Log_s | order by TimeGenerated asc
+ContainerAppName_s        Log_s                                                                            RevisionName_s                    TableName      TimeGenerated
+------------------------  -------------------------------------------------------------------------------  --------------------------------  -------------  ------------------------
+jelaawar-ieu2023-kpi      2026-11-29 18:01:50,361 INFO migrate applied migration 001_init.sql              jelaawar-ieu2023-kpi--latest      PrimaryResult  2026-11-29T18:01:50.362Z
+jelaawar-ieu2023-routing  2026-11-29 18:02:12,166 INFO migrate applied migration 001_init.sql              jelaawar-ieu2023-routing--latest  PrimaryResult  2026-11-29T18:02:12.167Z
+jelaawar-ieu2023-kpi      2026-11-29 18:12:59,134 INFO migrate migrations up to date (1 applied)           jelaawar-ieu2023-kpi--latest      PrimaryResult  2026-11-29T18:12:59.134Z
+jelaawar-ieu2023-routing  2026-11-29 18:13:15,690 INFO migrate applied migration 002_add_contact_name.sql  jelaawar-ieu2023-routing--latest  PrimaryResult  2026-11-29T18:13:15.69Z
+jelaawar-ieu2023-kpi      2026-11-29 18:15:00,042 INFO migrate migrations up to date (1 applied)           jelaawar-ieu2023-kpi--latest      PrimaryResult  2026-11-29T18:15:00.042Z
+jelaawar-ieu2023-kpi      2026-11-29 18:16:12,855 INFO migrate migrations up to date (1 applied)           jelaawar-ieu2023-kpi--latest      PrimaryResult  2026-11-29T18:16:12.856Z
+jelaawar-ieu2023-routing  2026-11-29 18:16:23,957 INFO migrate migrations up to date (2 applied)           jelaawar-ieu2023-routing--latest  PrimaryResult  2026-11-29T18:16:23.957Z
+jelaawar-ieu2023-routing  2026-11-29 18:17:36,117 INFO migrate migrations up to date (2 applied)           jelaawar-ieu2023-routing--latest  PrimaryResult  2026-11-29T18:17:36.117Z

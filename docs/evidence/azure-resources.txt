@@ -1,0 +1,30 @@
+-- 2026-11-29T18:26:37Z az resource list -g rg-jelaawar-ieu2023
+Name                                                Location
+--------------------------------------------------  ----------------
+jelaawar-ieu2023-kpi                                switzerlandnorth
+jelaawar-ieu2023-routing                            switzerlandnorth
+jelaawar-ieu2023-env                                switzerlandnorth
+jelaawar-ieu2023-github                             switzerlandnorth
+workspace-rgjelaawarieu2023aNwV                     switzerlandnorth
+jelaawar-ieu2023-sqldb                              denmarkeast
+jelaawar-ieu2023-sqldb/master                       denmarkeast
+jelaawar-ieu2023-sqldb/jelaawar-ieu2023-kpi-db      denmarkeast
+jelaawar-ieu2023-sqldb/jelaawar-ieu2023-routing-db  denmarkeast
+jelaawarieu2023ui                                   switzerlandnorth
+
+-- container apps: scale, resources, running image
+App                   MinReplicas    MaxReplicas    Cpu    Memory    Image
+--------------------  -------------  -------------  -----  --------  --------------------------------------------------------------------
+jelaawar-ieu2023-kpi  0              1              0.25   0.5Gi     ghcr.io/jadelaawar42027/kpi:7df822936268425a5958f18d274e25b83a9b59cf
+App                       MinReplicas    MaxReplicas    Cpu    Memory    Image
+------------------------  -------------  -------------  -----  --------  ------------------------------------------------------------------------
+jelaawar-ieu2023-routing  0              1              0.25   0.5Gi     ghcr.io/jadelaawar42027/routing:7df822936268425a5958f18d274e25b83a9b59cf
+
+-- databases
+Db                           Sku        MinVcore    MaxVcore    AutoPauseMin    MaxBytes    Backup    Location
+---------------------------  ---------  ----------  ----------  --------------  ----------  --------  -----------
+jelaawar-ieu2023-kpi-db      GP_S_Gen5  0.5         1           60              2147483648  Local     denmarkeast
+jelaawar-ieu2023-routing-db  GP_S_Gen5  0.5         1           60              2147483648  Local     denmarkeast
+
+-- firewall
+AllowAllWindowsAzureIps
