@@ -1,11 +1,13 @@
-# CI: runs on every push and every pull request. Never touches Azure: the tests use a SQL
-# Server container on the runner. CD (cd.yml) starts only when this whole workflow passed
-# on a push to main.
+# CI: runs on every push to a branch other than main, on every pull request, and as the first
+# job of CD (workflow_call), so a push to main is tested once, by CD, before it is deployed.
+# Never touches Azure: the tests use a SQL Server container on the runner.
 name: CI
 
 on:
   push:
+    branches-ignore: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -77,8 +79,10 @@ jobs:
           echo "### Coverage: ${{ matrix.service }}" >> "$GITHUB_STEP_SUMMARY"
           coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY" || true
 
+      # the same build CD pushes, with provenance off (Azure cannot pull an image whose
+      # manifest carries a provenance attestation)
       - name: Build the image
-        run: docker build --tag "${{ matrix.service }}:${{ github.sha }}" .
+        run: docker build --provenance=false --tag "${{ matrix.service }}:${{ github.sha }}" .
 
   integration:
     name: cross-seam integration (compose stack)
@@ -149,24 +153,6 @@ jobs:
         if: always()
         run: docker compose down -v
 
-  terraform:
-    name: terraform (fmt, validate)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: infra/terraform
-    steps:
-      - uses: actions/checkout@v7
-      - uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_version: 1.17.2
-          terraform_wrapper: false
-      - run: terraform fmt -check -recursive -diff
-      # -backend=false: no Azure credentials in CI; this only checks the configuration
-      - run: terraform init -backend=false -input=false
-      - run: terraform validate
-
   specs:
     name: specs (OpenAPI, system.yaml, workflows)
     runs-on: ubuntu-24.04
@@ -184,16 +170,12 @@ jobs:
       - name: OpenAPI documents are valid OpenAPI
         run: openapi-spec-validator services/kpi/openapi.yaml services/routing/openapi.yaml
 
-      # The provided schema requires ui.storage_account, but the assignment PDF puts the UI on
-      # a Static Web App (ADR-8). CI validates against a copy with exactly one allowance:
-      # ui.static_web_app instead of ui.storage_account. system.schema.json itself is untouched.
-      - name: Show the one change the CI copy of the schema makes
-        run: python scripts/patch_schema_for_swa.py --diff
-
-      - name: system.yaml matches system.schema.json (plus the Static Web App allowance)
-        run: |
-          python scripts/patch_schema_for_swa.py --output "$RUNNER_TEMP/system.schema.ci.json" > /dev/null
-          check-jsonschema --schemafile "$RUNNER_TEMP/system.schema.ci.json" system.yaml
+      # system.schema.json is the official copy from Blackboard, used as it is
+      - name: system.yaml matches system.schema.json
+        run: check-jsonschema --schemafile system.schema.json system.yaml
 
       - name: Lint workflows (actionlint)
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+
+      - name: Lint infra/setup.sh (shellcheck)
+        run: shellcheck infra/setup.sh

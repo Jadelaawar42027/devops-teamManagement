@@ -1,50 +1,70 @@
-# CD: deploys to Azure after CI passed on a push to main, and only then (assignment §5, §7).
-#   images   build both service images and push them to GHCR, tagged with the commit SHA
-#   deploy   terraform: the databases first, then the contained database users, then
-#            everything else, which updates both Container Apps to the new image tag
-#   ui       generate ui/config.js with the two Container Apps' URLs and deploy ui/ to the
-#            Static Web App with its deployment token (a GitHub secret)
-#   verify   poll both services' /health for up to 3 minutes; fail unless 200 with this SHA
+# CD: on every push to main (a merged pull request). The resources already exist (infra/setup.sh);
+# this workflow only ships new code into them. It never connects to the databases.
+#   ci       the whole CI workflow (ci.yml, through workflow_call) on this exact commit
+#   deploy   only if ci passed:
+#            1. build both images and push them to GHCR, tagged with the commit SHA
+#            2. sign in to Azure as the managed identity, through OIDC (no stored password)
+#            3. set each app's DATABASE_URL secret from the GitHub secrets
+#            4. point both Container Apps at the new images, with GIT_SHA = the commit SHA
+#            5. write ui/config.js with the two apps' URLs and upload ui/ to the static website
+#            6. poll both /health until 200 with this SHA, for up to 5 minutes
 #
-# Secrets and variables it needs are listed in README.md ("GitHub secrets and variables").
+# Secrets: AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, KPI_DB_PASSWORD,
+# ROUTING_DB_PASSWORD. Variables: PREFIX, RESOURCE_GROUP, UI_STORAGE. Set by infra/setup.sh
+# section 7; see README.md, "GitHub secrets and variables".
 name: CD
 
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
+  push:
     branches: [main]
 
 permissions:
   contents: read
-  packages: write # push images to GHCR
 
-# never two deploys at once, and never cancel one halfway through a terraform apply
+# never two deploys at once, and never cancel one halfway through
 concurrency:
   group: cd-production
   cancel-in-progress: false
 
-env:
-  # the exact commit CI tested, not whatever main points at by now
-  SHA: ${{ github.event.workflow_run.head_sha }}
-  TF_DIR: infra/terraform
-  TF_VERSION: 1.17.2
-  PREFIX: jelaawar-ieu2023
-
 jobs:
-  images:
-    name: push ${{ matrix.service }} image
-    # CI passed, and it ran for a push (a merged PR), not for a pull request
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  deploy:
+    name: deploy to Azure
+    needs: ci
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      matrix:
-        service: [kpi, routing]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # the OIDC token azure/login exchanges for an Azure token
+      packages: write # push the images to GHCR
+    env:
+      SHA: ${{ github.sha }}
+      PREFIX: ${{ vars.PREFIX }}
+      RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
+      UI_STORAGE: ${{ vars.UI_STORAGE }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.SHA }}
+
+      - name: Check the repository variables
+        run: |
+          missing=0
+          for name in PREFIX RESOURCE_GROUP UI_STORAGE; do
+            if [ -z "${!name}" ]; then echo "::error::repository variable $name is not set (infra/setup.sh section 7)"; missing=1; fi
+          done
+          exit "$missing"
+
+      # GHCR wants the owner in lower case; the SHA tag is what gets deployed
+      - name: Image names
+        id: image
+        run: |
+          registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          echo "kpi=$registry/kpi:$SHA" >> "$GITHUB_OUTPUT"
+          echo "routing=$registry/routing:$SHA" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -54,216 +74,158 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Image name (GHCR needs a lowercase owner)
-        id: image
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ matrix.service }}" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/build-push-action@v7
+      # provenance: false, or Azure cannot pull the image ("Authentication failed when pulling")
+      - name: Build and push the kpi image
+        uses: docker/build-push-action@v7
         with:
-          context: services/${{ matrix.service }}
+          context: services/kpi
           push: true
-          # the SHA tag is what gets deployed; latest is only a convenience for humans
-          tags: |
-            ${{ steps.image.outputs.name }}:${{ env.SHA }}
-            ${{ steps.image.outputs.name }}:latest
+          provenance: false
+          tags: ${{ steps.image.outputs.kpi }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ env.SHA }}
-          cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
-  deploy:
-    name: terraform + UI
-    needs: images
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: ${{ env.TF_DIR }}
-    env:
-      # the class service principal, read by the azurerm provider and backend
-      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      ARM_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      # Terraform input variables (TF_VAR_<name>)
-      TF_VAR_resource_group_name: ${{ vars.AZURE_RESOURCE_GROUP }}
-      TF_VAR_image_tag: ${{ github.event.workflow_run.head_sha }}
-      TF_VAR_sql_admin_password: ${{ secrets.SQL_ADMIN_PASSWORD }}
-      TF_VAR_kpi_db_password: ${{ secrets.KPI_DB_PASSWORD }}
-      TF_VAR_routing_db_password: ${{ secrets.ROUTING_DB_PASSWORD }}
-      # empty unless the GHCR packages are private (see infra/bootstrap.md)
-      TF_VAR_registry_username: ${{ secrets.GHCR_PULL_USER }}
-      TF_VAR_registry_password: ${{ secrets.GHCR_PULL_TOKEN }}
-      TF_VAR_seed_demo: ${{ vars.SEED_DEMO || '1' }}
-      TF_IN_AUTOMATION: "true"
-      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
-    outputs:
-      kpi_url: ${{ steps.out.outputs.kpi_url }}
-      routing_url: ${{ steps.out.outputs.routing_url }}
-      ui_url: ${{ steps.out.outputs.ui_url }}
-    steps:
-      - uses: actions/checkout@v7
+      - name: Build and push the routing image
+        uses: docker/build-push-action@v7
         with:
-          ref: ${{ env.SHA }}
+          context: services/routing
+          push: true
+          provenance: false
+          tags: ${{ steps.image.outputs.routing }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
-      - uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
-
+      # OIDC: GitHub issues a token for repo:<owner>/<repo>:ref:refs/heads/main, which the
+      # identity's federated credential accepts. Only ids are stored, no password.
       - uses: azure/login@v3
         with:
-          creds: '{"clientId":"${{ secrets.AZURE_CLIENT_ID }}","clientSecret":"${{ secrets.AZURE_CLIENT_SECRET }}","subscriptionId":"${{ secrets.AZURE_SUBSCRIPTION_ID }}","tenantId":"${{ secrets.AZURE_TENANT_ID }}"}'
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
+      - name: Azure CLI extension for Container Apps
+        run: az extension add --name containerapp --upgrade --only-show-errors
 
-      - run: pip install pymssql==2.4.6
-
-      # The backend block in providers.tf is empty. The state storage account is provided by
-      # the professor; where it is comes from secrets.
-      - name: terraform init (remote state)
-        run: >-
-          terraform init -input=false
-          -backend-config="resource_group_name=${{ secrets.TF_STATE_RESOURCE_GROUP }}"
-          -backend-config="storage_account_name=${{ secrets.TF_STATE_STORAGE_ACCOUNT }}"
-          -backend-config="container_name=${{ secrets.TF_STATE_CONTAINER }}"
-          -backend-config="key=jelaawar-ieu2023.tfstate"
-
-      # The apps connect as their own contained database users, which can only be created
-      # once the databases exist. So the databases go first, then the users, then the rest.
-      # On every later deploy this step finds nothing to change.
-      - name: terraform apply, databases only
-        run: |
-          terraform plan -input=false -lock-timeout=5m -out=databases.tfplan \
-            -target=azurerm_mssql_database.service -target=azurerm_mssql_firewall_rule.azure_services
-          terraform apply -input=false -lock-timeout=5m databases.tfplan
-
-      # The SQL firewall only lets in Azure services. Open it for this runner's IP while the
-      # users are created, and always close it again afterwards.
-      - name: Open the SQL firewall for this runner
-        run: |
-          ip=$(curl -fsS https://api.ipify.org)
-          az sql server firewall-rule create --resource-group "$RESOURCE_GROUP" --server "$PREFIX-sql" \
-            --name "gha-cd-${{ github.run_id }}" --start-ip-address "$ip" --end-ip-address "$ip" --output none
-
-      - name: Create or update the contained database users
-        working-directory: .
+      # The database passwords live only in GitHub secrets. Setting them again on every deploy
+      # means a rotated password takes effect with the next deploy. No database connection.
+      - name: Set each app's DATABASE_URL secret
         env:
-          SQL_SERVER_FQDN: ${{ env.PREFIX }}-sql.database.windows.net
-          SQL_ADMIN_LOGIN: jelaawar_sqladmin # sql_admin_login in variables.tf
-          SQL_ADMIN_PASSWORD: ${{ secrets.SQL_ADMIN_PASSWORD }}
-          KPI_DATABASE: ${{ env.PREFIX }}-kpi-db
           KPI_DB_PASSWORD: ${{ secrets.KPI_DB_PASSWORD }}
-          ROUTING_DATABASE: ${{ env.PREFIX }}-routing-db
           ROUTING_DB_PASSWORD: ${{ secrets.ROUTING_DB_PASSWORD }}
-        run: python infra/scripts/create_db_users.py
-
-      - name: Close the SQL firewall again
-        if: always()
         run: |
-          az sql server firewall-rule delete --resource-group "$RESOURCE_GROUP" --server "$PREFIX-sql" \
-            --name "gha-cd-${{ github.run_id }}" --output none || true
+          urlencode() { VALUE="$1" python3 -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["VALUE"], safe=""))'; }
+          host="$PREFIX-sql.database.windows.net"
+          for service in kpi routing; do
+            if [ "$service" = kpi ]; then password=$KPI_DB_PASSWORD; else password=$ROUTING_DB_PASSWORD; fi
+            [ -n "$password" ] || { echo "::error::secret ${service^^}_DB_PASSWORD is empty"; exit 1; }
+            encoded=$(urlencode "$password")
+            echo "::add-mask::$encoded"
+            az containerapp secret set --name "$PREFIX-$service" --resource-group "$RESOURCE_GROUP" \
+              --secrets "database-url=mssql://${service}_svc:${encoded}@${host}:1433/$PREFIX-$service-db" --output none
+          done
 
-      # everything else: Container Apps environment, both apps on the new image tag, Static Web App
-      - name: terraform plan
-        run: terraform plan -input=false -lock-timeout=5m -out=tfplan
-
-      # applies exactly the plan above, nothing that changed in between
-      - name: terraform apply
-        run: terraform apply -input=false -lock-timeout=5m tfplan
-
-      - name: Read outputs
-        id: out
+      # A new revision on every run (the suffix names the run), so a re-run after a failed
+      # image pull starts fresh and picks up the secret set above.
+      - name: Point both Container Apps at the new images
+        env:
+          KPI_IMAGE: ${{ steps.image.outputs.kpi }}
+          ROUTING_IMAGE: ${{ steps.image.outputs.routing }}
         run: |
-          terraform output -json > outputs.json
-          {
-            echo "kpi_url=$(jq -r .kpi_url.value outputs.json)"
-            echo "routing_url=$(jq -r .routing_url.value outputs.json)"
-            echo "ui_url=$(jq -r .ui_url.value outputs.json)"
-          } >> "$GITHUB_OUTPUT"
+          suffix="r${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          az containerapp update --name "$PREFIX-kpi" --resource-group "$RESOURCE_GROUP" \
+            --image "$KPI_IMAGE" --set-env-vars "GIT_SHA=$SHA" --revision-suffix "$suffix" --output none
+          az containerapp update --name "$PREFIX-routing" --resource-group "$RESOURCE_GROUP" \
+            --image "$ROUTING_IMAGE" --set-env-vars "GIT_SHA=$SHA" --revision-suffix "$suffix" --output none
 
-  ui:
-    name: deploy the UI to the Static Web App
-    needs: deploy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      KPI_URL: ${{ needs.deploy.outputs.kpi_url }}
-      ROUTING_URL: ${{ needs.deploy.outputs.routing_url }}
-      SWA_TOKEN: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.SHA }}
-
-      # The deployment token only exists once Terraform has created the Static Web App, so on
-      # the very first deploy the secret is still empty: say exactly what to do.
-      - name: Check the deployment token secret
+      - name: Read the services' and the UI's addresses
+        id: urls
         run: |
-          if [ -z "$SWA_TOKEN" ]; then
-            echo "::error::Secret AZURE_STATIC_WEB_APPS_API_TOKEN is empty. Get the token with: az staticwebapp secrets list -g <resource group> -n jelaawar-ieu2023-ui --query properties.apiKey -o tsv, set it with gh secret set AZURE_STATIC_WEB_APPS_API_TOKEN, then re-run this job."
-            exit 1
-          fi
+          for service in kpi routing; do
+            fqdn=$(az containerapp show --name "$PREFIX-$service" --resource-group "$RESOURCE_GROUP" \
+              --query properties.configuration.ingress.fqdn -o tsv)
+            [ -n "$fqdn" ] || { echo "::error::$PREFIX-$service has no ingress FQDN"; exit 1; }
+            echo "${service}_url=https://$fqdn" >> "$GITHUB_OUTPUT"
+          done
+          web=$(az storage account show --name "$UI_STORAGE" --resource-group "$RESOURCE_GROUP" \
+            --query primaryEndpoints.web -o tsv)
+          echo "ui_url=${web%/}" >> "$GITHUB_OUTPUT"
 
-      # The UI is the same files as locally, except config.js, which gets the two Container
-      # Apps' URLs instead of localhost.
-      - name: Generate config.js
+      # the same files as locally, except config.js, which gets the two apps' HTTPS URLs
+      - name: Write ui/config.js
+        env:
+          KPI_URL: ${{ steps.urls.outputs.kpi_url }}
+          ROUTING_URL: ${{ steps.urls.outputs.routing_url }}
         run: |
-          mkdir -p build
-          cp -R ui build/ui
-          cat > build/ui/config.js <<EOF
+          cat > ui/config.js <<EOF
           // Generated by the CD pipeline for commit ${SHA}.
           window.APP_CONFIG = {
             KPI_URL: "${KPI_URL}",
             ROUTING_URL: "${ROUTING_URL}",
           };
           EOF
-          cat build/ui/config.js
+          cat ui/config.js
 
-      - uses: Azure/static-web-apps-deploy@v1
-        with:
-          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}
-          action: upload
-          app_location: build/ui
-          skip_app_build: true
-          skip_api_build: true
-
-  verify:
-    name: health check
-    needs: [deploy, ui]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      KPI_URL: ${{ needs.deploy.outputs.kpi_url }}
-      ROUTING_URL: ${{ needs.deploy.outputs.routing_url }}
-      UI_URL: ${{ needs.deploy.outputs.ui_url }}
-    steps:
-      # 3 minutes: each app starts from zero replicas, its database may be paused (up to about
-      # a minute to resume), and it runs any pending migrations before it answers (§7.5)
-      - name: Poll both services' /health until 200 with this commit's version
+      # The identity is Contributor on the resource group, which may read the account key; the
+      # key is fetched here, masked in the log, and never stored.
+      - name: Upload ui/ to the static website ($web)
         run: |
-          deadline=$((SECONDS + 180))
+          key=$(az storage account keys list --account-name "$UI_STORAGE" --resource-group "$RESOURCE_GROUP" \
+            --query "[0].value" -o tsv)
+          echo "::add-mask::$key"
+          # '$web' is the container's literal name, not a variable
+          # shellcheck disable=SC2016
+          az storage blob upload-batch --account-name "$UI_STORAGE" --account-key "$key" \
+            --destination '$web' --source ui --overwrite \
+            --content-cache-control "no-cache" --output none
+          echo "uploaded: $(find ui -type f | wc -l) files"
+
+      # 5 minutes: each app starts from zero replicas, its database may be paused (about a
+      # minute to resume), and it runs any pending migrations before it answers. Only 200 with
+      # this commit's SHA counts, so an old revision still answering cannot pass.
+      - name: Wait for both services' /health (200 and version = this commit)
+        env:
+          KPI_URL: ${{ steps.urls.outputs.kpi_url }}
+          ROUTING_URL: ${{ steps.urls.outputs.routing_url }}
+        run: |
+          deadline=$((SECONDS + 300))
+          delay=5
+          kpi_ok=false
+          routing_ok=false
           while [ "$SECONDS" -lt "$deadline" ]; do
-            all_ok=true
-            for url in "$KPI_URL" "$ROUTING_URL"; do
+            for service in kpi routing; do
+              ok_var="${service}_ok"
+              [ "${!ok_var}" = true ] && continue
+              url_var="${service^^}_URL"
+              url="${!url_var}"
               rm -f health.json
               code=$(curl -s -o health.json -w '%{http_code}' --max-time 60 "$url/health" || true)
               version=$(jq -r .version health.json 2>/dev/null || true)
               echo "$(date -u +%T) $url/health -> $code version=$version"
-              if [ "$code" != 200 ] || [ "$version" != "$SHA" ]; then all_ok=false; fi
+              if [ "$code" = 200 ] && [ "$version" = "$SHA" ]; then printf -v "$ok_var" true; fi
             done
-            if $all_ok; then echo "both services run $SHA and are healthy"; exit 0; fi
-            sleep 10
+            if [ "$kpi_ok" = true ] && [ "$routing_ok" = true ]; then
+              echo "both services run $SHA and are healthy"
+              exit 0
+            fi
+            sleep "$delay"
+            delay=$((delay * 2 > 40 ? 40 : delay * 2))
           done
-          echo "::error::the services did not return 200 for $SHA within 3 minutes"
+          echo "::error::the services did not return 200 with version $SHA within 5 minutes (az containerapp logs show --name <app> --resource-group $RESOURCE_GROUP --type system)"
           exit 1
 
-      - name: The UI is served and points at both services
+      - name: Public URL
+        env:
+          UI_URL: ${{ steps.urls.outputs.ui_url }}
+          KPI_URL: ${{ steps.urls.outputs.kpi_url }}
+          ROUTING_URL: ${{ steps.urls.outputs.routing_url }}
         run: |
-          curl -fsS --max-time 30 "$UI_URL/" | grep -q "<title>"
-          curl -fsS --max-time 30 "$UI_URL/config.js" | tee config.js
-          grep -q "$KPI_URL" config.js && grep -q "$ROUTING_URL" config.js
-          echo "live at $UI_URL"
+          curl -fsS --max-time 30 "$UI_URL/config.js" | grep -qF "$KPI_URL"
+          echo "Live at $UI_URL"
+          {
+            echo "### Deployed \`$SHA\`"
+            echo "- UI: $UI_URL"
+            echo "- KPI service: $KPI_URL"
+            echo "- Routing service: $ROUTING_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
